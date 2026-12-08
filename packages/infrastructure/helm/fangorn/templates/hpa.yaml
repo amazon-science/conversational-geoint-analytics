@@ -1,0 +1,56 @@
+{{/*
+HorizontalPodAutoscalers for platform services.
+
+Each entry renders via the fangorn.hpa helper, which emits nothing unless that
+service sets config.autoscaling.enabled — so this file is inert by default
+(local k3s stays fixed-replica) and AWS overlays opt services in per env.
+
+Requires metrics-server (#569): a CPU-target HPA reads cpu:<unknown> and never
+scales without a working metrics API.
+
+Covers the bespoke top-level Deployments (warden/xylem/entmoot/ui) and the
+roots MCP servers rendered from the roots.*.servers loops. roots-mlops-capabilities
+is intentionally EXCLUDED — it holds the dynamic tool set in per-pod in-process
+memory and cannot run >1 replica until the DB-backed redesign lands (#574).
+*/}}
+
+{{- if .Values.warden.enabled }}
+{{ include "fangorn.hpa" (dict "root" . "name" "warden" "component" "warden" "config" .Values.warden) }}
+{{- end }}
+
+{{- if .Values.xylem.enabled }}
+{{ include "fangorn.hpa" (dict "root" . "name" "xylem" "component" "xylem" "config" .Values.xylem) }}
+{{- end }}
+
+{{- if .Values.entmoot.enabled }}
+{{ include "fangorn.hpa" (dict "root" . "name" "entmoot" "component" "entmoot" "config" .Values.entmoot) }}
+{{- end }}
+
+{{- if .Values.ui.enabled }}
+{{ include "fangorn.hpa" (dict "root" . "name" "ui" "component" "ui" "config" .Values.ui) }}
+{{- end }}
+
+{{- /* Roots MCP servers — each server block may opt in via autoscaling.enabled.
+   roots-mlops-capabilities is skipped BY NAME (single-writer in-process registry,
+   #574) — the `capabilities` group is intentionally kept in this list so the
+   name guard is the single, reachable, testable protection (rather than relying
+   on the group being silently absent). A server is "on" per
+   fangorn.componentEnabled (components.yaml gate) — NOT a per-server `enabled`
+   field, which roots servers don't carry (that was a bug: `$server.enabled` is
+   always nil, so no roots HPA ever rendered). */}}
+{{- $mlopsOn := include "fangorn.mlopsEnabled" $ }}
+{{- range $group := (list "esri" "ogc" "geospatial" "analytics" "location" "mlops" "kserve" "artifacts" "spatialAnalytics" "capabilities" "stac" "textAnalysis") }}
+{{- /* Skip mlops-family groups when MLOps is off — matches the render gate in
+   mcp-servers.yaml so no HPA targets a server that isn't deployed. */}}
+{{- if and (not $mlopsOn) (has $group (list "mlops" "kserve" "capabilities")) }}
+{{- else }}
+{{- $groupCfg := index $.Values.roots $group }}
+{{- if $groupCfg }}
+{{- range $server := ($groupCfg.servers | default list) }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $ "name" $server.name)) (($server.autoscaling).enabled) (ne $server.name "roots-mlops-capabilities") }}
+{{ include "fangorn.hpa" (dict "root" $ "name" $server.name "component" $server.name "config" $server) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

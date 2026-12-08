@@ -1,0 +1,194 @@
+# The fangorn realm, imported by the Keycloak Operator into the Keycloak CR in
+# keycloak.yaml. The operator runs the import as a Job against the realm below.
+#
+# Import CREATES the realm and never updates it: once `fangorn` exists, a changed
+# realm here is skipped, exactly as the old `--import-realm` did. A realm edit
+# reaches a cluster only through a fresh database — `make clean-all && make dev`.
+#
+# Client secrets are not in the realm: the operator substitutes each
+# ${PLACEHOLDER} from the Secret named in spec.placeholders.
+{{- if .Values.keycloak.enabled }}
+{{- $keycloak := include "auth.keycloakName" . }}
+{{- $clients := printf "%s-realm-clients" (include "auth.fullname" .) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $clients }}
+  labels:
+    {{- include "auth.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak
+type: Opaque
+stringData:
+  fangorn-ui: {{ required "keycloak.realm.clients.ui.secret is required" .Values.keycloak.realm.clients.ui.secret | quote }}
+  fangorn-api: {{ required "keycloak.realm.clients.api.secret is required" .Values.keycloak.realm.clients.api.secret | quote }}
+---
+apiVersion: k8s.keycloak.org/v2beta1
+kind: KeycloakRealmImport
+metadata:
+  name: fangorn
+  labels:
+    {{- include "auth.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak
+spec:
+  keycloakCRName: {{ $keycloak }}
+  placeholders:
+    FANGORN_UI_CLIENT_SECRET:
+      secret:
+        name: {{ $clients }}
+        key: fangorn-ui
+    FANGORN_API_CLIENT_SECRET:
+      secret:
+        name: {{ $clients }}
+        key: fangorn-api
+  # The RealmRepresentation, as JSON (valid YAML).
+  realm:
+    {
+      "realm": "fangorn",
+      "enabled": true,
+      "displayName": "Fangorn Platform",
+      "sslRequired": {{ .Values.keycloak.realm.sslRequired | default "external" | quote }},
+      "registrationAllowed": false,
+      "loginWithEmailAllowed": true,
+      "duplicateEmailsAllowed": false,
+      "resetPasswordAllowed": true,
+      "editUsernameAllowed": false,
+      "bruteForceProtected": false,
+      "roles": {
+        "realm": [
+          {"name": "analyst", "description": "Platform analyst"},
+          {"name": "admin", "description": "Platform administrator"}
+        ]
+      },
+      "clients": [
+        {
+          "clientId": "fangorn-ui",
+          "name": "Fangorn UI",
+          "description": "UI web application (confidential client for better-auth server-side token exchange)",
+          "enabled": true,
+          "publicClient": false,
+          "standardFlowEnabled": true,
+          "directAccessGrantsEnabled": true,
+          "secret": "${FANGORN_UI_CLIENT_SECRET}",
+          "rootUrl": "http://localhost:3000",
+          "baseUrl": "/",
+          "redirectUris": ["http://localhost:3000/*", "http://localhost/*", "http://127.0.0.1/*"],
+          "webOrigins": ["http://localhost:3000", "http://localhost", "http://127.0.0.1"],
+          "protocol": "openid-connect",
+          "attributes": {"pkce.code.challenge.method": "S256"},
+          "protocolMappers": [
+            {
+              "name": "realm roles",
+              "protocol": "openid-connect",
+              "protocolMapper": "oidc-usermodel-realm-role-mapper",
+              "consentRequired": false,
+              "config": {
+                "multivalued": "true",
+                "id.token.claim": "true",
+                "access.token.claim": "true",
+                "claim.name": "realm_access.roles",
+                "jsonType.label": "String"
+              }
+            }
+          ]
+        },
+        {
+          "clientId": "fangorn-api",
+          "name": "Fangorn API",
+          "enabled": true,
+          "publicClient": false,
+          "serviceAccountsEnabled": true,
+          "standardFlowEnabled": false,
+          "directAccessGrantsEnabled": true,
+          "secret": "${FANGORN_API_CLIENT_SECRET}",
+          "protocol": "openid-connect"
+        }
+      ],
+      "users": [
+        {
+          "username": "service-account-fangorn-api",
+          "enabled": true,
+          "serviceAccountClientId": "fangorn-api",
+          "realmRoles": ["admin"]
+        },
+        {
+          "username": "analyst",
+          "email": "analyst@fangorn.local",
+          "enabled": true,
+          "emailVerified": true,
+          "firstName": "Demo",
+          "lastName": "Analyst",
+          "credentials": [{"type": "password", "value": "analyst", "temporary": false}],
+          "realmRoles": ["analyst"]
+        },
+        {
+          "username": "admin",
+          "email": "admin@fangorn.local",
+          "enabled": true,
+          "emailVerified": true,
+          "firstName": "Demo",
+          "lastName": "Admin",
+          "credentials": [{"type": "password", "value": "admin", "temporary": false}],
+          "realmRoles": ["admin", "analyst"]
+        },
+        {
+          "username": "test-user-ws1",
+          "email": "test-ws1@fangorn.local",
+          "enabled": true,
+          "emailVerified": true,
+          "firstName": "Test",
+          "lastName": "Workspace1",
+          "requiredActions": [],
+          "credentials": [{"type": "password", "value": "test123", "temporary": false}],
+          "realmRoles": ["analyst"]
+        },
+        {
+          "username": "test-user-ws2",
+          "email": "test-ws2@fangorn.local",
+          "enabled": true,
+          "emailVerified": true,
+          "firstName": "Test",
+          "lastName": "Workspace2",
+          "requiredActions": [],
+          "credentials": [{"type": "password", "value": "test123", "temporary": false}],
+          "realmRoles": ["analyst"]
+        },
+        {
+          "username": "test-role-viewer",
+          "email": "test-viewer@fangorn.local",
+          "enabled": true,
+          "emailVerified": true,
+          "firstName": "Test",
+          "lastName": "Viewer",
+          "requiredActions": [],
+          "credentials": [{"type": "password", "value": "test123", "temporary": false}],
+          "realmRoles": ["analyst"]
+        },
+        {
+          "username": "test-role-editor",
+          "email": "test-editor@fangorn.local",
+          "enabled": true,
+          "emailVerified": true,
+          "firstName": "Test",
+          "lastName": "Editor",
+          "requiredActions": [],
+          "credentials": [{"type": "password", "value": "test123", "temporary": false}],
+          "realmRoles": ["analyst"]
+        },
+        {
+          "username": "test-new-user",
+          "email": "test-new@fangorn.local",
+          "enabled": true,
+          "emailVerified": true,
+          "firstName": "Test",
+          "lastName": "NewUser",
+          "requiredActions": [],
+          "credentials": [{"type": "password", "value": "test123", "temporary": false}],
+          "realmRoles": ["analyst"]
+        }
+      ],
+      "defaultDefaultClientScopes": ["profile", "email", "roles"],
+      "accessTokenLifespan": 3600,
+      "ssoSessionIdleTimeout": 1800,
+      "ssoSessionMaxLifespan": 36000
+    }
+{{- end }}

@@ -1,0 +1,15 @@
+exclude_dirs:
+  - .venv
+  - scratch
+  - node_modules
+assert_used:
+  skips:
+    - "*/test_*.py"
+    - "**/test_*.py"
+    - "*/tests/**"
+    - "**/tests/**"
+skips:
+  - B105  # hardcoded_password_string — FP on config field names (actual secrets use SecretStr)
+  - B110  # try_except_pass — intentional fire-and-forget in async workers
+  - B404  # import_subprocess — subprocess use is legitimate in build/deploy scripts
+  - B607  # start_process_with_partial_path — scripts run in controlled environments

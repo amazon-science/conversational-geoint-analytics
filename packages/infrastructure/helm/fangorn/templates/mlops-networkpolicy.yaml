@@ -1,0 +1,53 @@
+{{/*
+NetworkPolicy for MLOps compute and training jobs.
+
+Restricts egress to S3 endpoints and MLflow only. Blocks all other
+outbound traffic from compute jobs to prevent data exfiltration or
+abuse of the execution environment.
+
+DNS egress is allowed for S3 endpoint resolution.
+*/}}
+
+{{- if (include "fangorn.mlopsEnabled" .) }}
+---
+# NetworkPolicy for KServe InferenceService pods
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fangorn.fullname" . }}-mlops-serving
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mlops-serving
+spec:
+  podSelector:
+    matchExpressions:
+      - key: serving.kserve.io/inferenceservice
+        operator: Exists
+  policyTypes:
+    - Egress
+    - Ingress
+  ingress:
+    # Allow predictions from platform namespace (roots-mlops-kserve MCP server)
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    # DNS resolution
+    - to: []
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # HTTPS to S3 (model loading at startup)
+    - to: []
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- include "fangorn.awsCredentialEgress" . | nindent 4 }}
+{{- end }}

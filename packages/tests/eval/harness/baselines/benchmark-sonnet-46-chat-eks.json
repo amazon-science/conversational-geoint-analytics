@@ -1,0 +1,20 @@
+{
+  "name": "benchmark-sonnet-46-chat-eks",
+  "created_at": 1780951189057,
+  "mlflow_run_id": "1e5550566fa2400a88b6ee6d9705f1d8",
+  "model": "sonnet-4.6",
+  "mode": "chat",
+  "dataset": "benchmark",
+  "metrics": {
+    "mean_score": 2.0,
+    "pass_rate": 0.2,
+    "total_cost_usd": 0.0,
+    "total_duration_ms": 2240075.0,
+    "total_scenarios": 20.0,
+    "total_input_tokens": 0.0,
+    "total_output_tokens": 0.0,
+    "scenario_duration_ms": 144153.0,
+    "scenario_score": 2.0,
+    "scenario_tokens": 0.0
+  }
+}

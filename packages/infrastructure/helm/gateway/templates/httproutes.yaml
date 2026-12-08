@@ -1,0 +1,368 @@
+# =============================================================================
+# HTTPRoutes for Kubernetes Gateway API
+# Routes traffic from gateway namespace to services in platform namespace
+#
+# Routing pattern: /{service}/* → service receives /*
+# Examples:
+#   /xylem/api/v1/datasets  → xylem receives /api/v1/datasets
+#   /xylem/mcp/sse          → xylem receives /mcp/sse
+#   /warden/api/v1/authorize → warden receives /api/v1/authorize
+#   /entmoot/api/v1/agents  → entmoot receives /api/v1/agents
+#
+# Service naming: {{ .Values.platform.servicePrefix }}-<service>
+# =============================================================================
+
+{{- /*
+  Health check route for NLB — targets the dedicated `health` listener (no
+  hostname restriction, since NLB health checks send no Host header). That
+  listener only exists under the SAME predicate in gateway.yaml
+  (hostname set AND envoyService.type == LoadBalancer). This route MUST be
+  gated by the identical condition — otherwise (e.g. review envs, which set
+  the LB type but leave hostname empty) the route references sectionName:
+  health on a listener that was never created and sits permanently
+  Accepted=False / NoMatchingParent on every cluster.
+*/ -}}
+{{- if and .Values.gateway.hostname (eq .Values.envoyService.type "LoadBalancer") }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: fangorn-health
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: fangorn
+      sectionName: health  # Target the health listener specifically
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /healthz
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /health
+      backendRefs:
+        - name: {{ .Values.platform.servicePrefix }}-xylem
+          namespace: {{ .Values.platform.namespace }}
+          port: {{ .Values.platform.services.xylem.port }}
+{{- end }}
+
+---
+# Xylem routes - data transport layer (REST + MCP)
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: fangorn-xylem
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: fangorn
+  {{- if .Values.gateway.hostname }}
+  hostnames:
+    - {{ .Values.gateway.hostname | quote }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /xylem
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: {{ .Values.platform.servicePrefix }}-xylem
+          namespace: {{ .Values.platform.namespace }}
+          port: {{ .Values.platform.services.xylem.port }}
+
+---
+# Entmoot routes - agent orchestration
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: fangorn-entmoot
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: fangorn
+  {{- if .Values.gateway.hostname }}
+  hostnames:
+    - {{ .Values.gateway.hostname | quote }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /entmoot
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: {{ .Values.platform.servicePrefix }}-entmoot
+          namespace: {{ .Values.platform.namespace }}
+          port: {{ .Values.platform.services.entmoot.port }}
+
+---
+# Warden routes - authorization service
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: fangorn-warden
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: fangorn
+  {{- if .Values.gateway.hostname }}
+  hostnames:
+    - {{ .Values.gateway.hostname | quote }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /warden
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: {{ .Values.platform.servicePrefix }}-warden
+          namespace: {{ .Values.platform.namespace }}
+          port: {{ .Values.platform.services.warden.port }}
+
+# =============================================================================
+# API-docs routes — same backends, but auth-gated at the gateway
+#
+# /{svc}/docs, /{svc}/redoc and /{svc}/openapi.json are served by the app
+# with no app-layer auth: AuthMiddleware is Bearer-only and excludes them, so
+# a browser (which presents a session cookie, not a Bearer token) could read
+# them anonymously through the broad /{svc} route. These higher-precedence
+# routes peel docs traffic off that route — Gateway API gives the longest
+# matching path precedence — and a SecurityPolicy per route (see
+# securitypolicy.yaml) runs Warden ext_authz before Envoy forwards, the same
+# cookie-or-Bearer gate as mlflow/grafana. Each rule mirrors the service's
+# /{svc} → / prefix strip, so the app still receives /docs, /redoc,
+# /openapi.json unchanged.
+# =============================================================================
+{{- range $svc := list "xylem" "entmoot" "warden" }}
+{{- $svcConfig := index $.Values.platform.services $svc }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: fangorn-{{ $svc }}-docs
+  labels:
+    {{- include "gateway.labels" $ | nindent 4 }}
+spec:
+  parentRefs:
+    - name: fangorn
+  {{- if $.Values.gateway.hostname }}
+  hostnames:
+    - {{ $.Values.gateway.hostname | quote }}
+  {{- end }}
+  rules:
+    {{- range $docPath := list "docs" "redoc" "openapi.json" }}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /{{ $svc }}/{{ $docPath }}
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /{{ $docPath }}
+      backendRefs:
+        - name: {{ $.Values.platform.servicePrefix }}-{{ $svc }}
+          namespace: {{ $.Values.platform.namespace }}
+          port: {{ $svcConfig.port }}
+    {{- end }}
+{{- end }}
+
+# =============================================================================
+# Roots MCP Server Routes (Data-Driven)
+# Pattern: /roots/{routePath}/* → server receives /*
+#
+# Iterates over roots.*.servers lists to generate HTTPRoutes dynamically.
+# Each enabled server gets a route based on its routePath (or name if not set).
+#
+# Off unless roots.exposeDirectRoutes is set: a direct route lets a caller hand
+# roots any dataset location, skipping Xylem's resolution. Xylem reaches roots
+# on in-cluster service URLs and needs none of these.
+# =============================================================================
+
+{{- if .Values.roots.exposeDirectRoutes }}
+{{- /* Iterate over all server types */ -}}
+{{- $root := . -}}
+{{- $serverTypes := list "esri" "ogc" "geospatial" "analytics" "location" "artifacts" "opensearch" "spatialAnalytics" "stac" "openapi" "textAnalysis" -}}
+{{- /* mlops, kserve, and capabilities servers are gated by the
+       effective MLOps switch (features.mlops profile AND mlops.enabled) */ -}}
+{{- if (include "gateway.mlopsEnabled" $root) }}
+  {{- $serverTypes = append $serverTypes "mlops" }}
+  {{- $serverTypes = append $serverTypes "kserve" }}
+  {{- $serverTypes = append $serverTypes "capabilities" }}
+{{- end }}
+
+{{- range $serverType := $serverTypes }}
+{{- $typeConfig := index $root.Values.roots $serverType }}
+{{- if $typeConfig }}
+{{- range $server := $typeConfig.servers }}
+{{- /* Gate by components.yaml — single source of truth across charts */ -}}
+{{- if include "gateway.componentEnabled" (dict "root" $root "name" $server.name) }}
+{{- $routePath := default $server.name $server.routePath }}
+{{- $port := default 8000 $server.port }}
+---
+# {{ $serverType | upper }} MCP Server: {{ $server.name }}
+# Named for the server it fronts, like its backend Service; the URL path is
+# /roots/<routePath>.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: fangorn-{{ $server.name }}
+  labels:
+    {{- include "gateway.labels" $root | nindent 4 }}
+spec:
+  parentRefs:
+    - name: fangorn
+  {{- if $root.Values.gateway.hostname }}
+  hostnames:
+    - {{ $root.Values.gateway.hostname | quote }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /roots/{{ $routePath }}
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: {{ $root.Values.platform.servicePrefix }}-{{ $server.name }}
+          namespace: {{ $root.Values.platform.namespace }}
+          port: {{ $port }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+# =============================================================================
+# MLOps UI Routes — Authenticated access to third-party dashboards
+# Pattern: /{service}/* → Envoy ext_authz (Warden) → native upstream
+# SecurityPolicy resources in securitypolicy.yaml handle authentication.
+# =============================================================================
+
+{{- if (include "gateway.mlopsEnabled" .) }}
+---
+# MLflow Tracking UI (native port, ext_authz via SecurityPolicy)
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: fangorn-mlflow
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: fangorn
+  {{- if .Values.gateway.hostname }}
+  hostnames:
+    - {{ .Values.gateway.hostname | quote }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /mlflow
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: {{ .Values.platform.servicePrefix }}-mlflow
+          namespace: {{ .Values.mlops.namespace | default "fangorn-mlops" }}
+          port: {{ .Values.mlops.mlflow.port | default 5000 }}
+{{- end }}
+
+{{- if .Values.observability.enabled }}
+---
+# Grafana Dashboard (native port, ext_authz via SecurityPolicy)
+# Grafana auth.proxy header (X-WEBAUTH-USER) injected by Warden ext_authz.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: fangorn-grafana
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: fangorn
+  {{- if .Values.gateway.hostname }}
+  hostnames:
+    - {{ .Values.gateway.hostname | quote }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /grafana
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /grafana
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove:
+              - Authorization
+      backendRefs:
+        # The Service the Grafana Operator creates for helm/observability's
+        # Grafana CR `grafana` (`<cr>-service`).
+        - name: grafana-service
+          namespace: {{ .Values.observability.namespace | default "fangorn-observability" }}
+          port: 3000
+{{- end }}
+
+---
+# UI routes - catch-all for frontend (lowest priority)
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: fangorn-ui
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: fangorn
+  {{- if .Values.gateway.hostname }}
+  hostnames:
+    - {{ .Values.gateway.hostname | quote }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ .Values.platform.servicePrefix }}-ui
+          namespace: {{ .Values.platform.namespace }}
+          port: {{ .Values.platform.services.ui.port }}

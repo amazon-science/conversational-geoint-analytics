@@ -1,0 +1,48 @@
+name: context_regression
+description: >
+  Real-data grounding regression. Every scenario pulls LIVE data through the
+  same roots MCP servers the chat UI uses (no seeded fixtures, nothing
+  synthetic), then runs real SQL/analytics over it. These exercise the
+  fetch -> query -> ground loop that was failing under context pressure: the
+  agent would run part of a pipeline, hit a swallowed tool error, and abandon
+  the task or fabricate numbers.
+
+  Because the sources are live, ground truth is behavioral, not exact values:
+  the harness diagnostics assert the data tools and RunSQLQuery actually ran
+  and that cited figures are grounded in a successful tool result (no
+  HALLUCINATION), while the LLM judge scores whether the answer reports the
+  requested data-derived metrics. Run with the builtin `chat` agent
+  (FANGORN_AGENT_ID=chat) so discovery + data-layers + analytics are in scope.
+version: "2.0"
+scenarios:
+  # ── ESRI Air Quality PM2.5 (OpenAQ feature service) — fetch + stats ─
+
+  - id: air_quality_pm25_conus
+    name: PM2.5 air quality stats (live ESRI/OpenAQ)
+    query: >
+      Query the latest PM2.5 air-quality observations across the continental
+      United States, then report the average PM2.5 value and the single highest
+      reading (with its city or location). Use the actual retrieved values.
+    category: real_data_grounding
+    difficulty: hard
+    tier: 3
+    prompt_level: L1
+    tags: [esri, air_quality, live_data, sql_grounding, context_regression]
+    expected_tools:
+      - xylem-workspace_SearchTools
+      - roots-geospatial-esri-1_AirQualityPM25LatestResults
+      - roots-platform-analytics_RunSQLQuery
+    expected_output_keywords:
+      - pm2.5
+      - average
+      - highest
+    ground_truth:
+      requires_tools: true
+      metric: AVG(value) and MAX(value) over PM2.5 layer with location
+      description: >
+        Correct answers query the PM2.5 layer over a CONUS bounding box, then
+        compute average and maximum PM2.5 from the retrieved features via SQL,
+        reporting the max reading's location — grounded, not fabricated.
+    metadata:
+      data_source: roots-geospatial-esri-1_AirQualityPM25LatestResults (OpenAQ, layer 0 PM2.5)
+      location_hint: "CONUS bbox WKT, e.g. POLYGON((-125 24, -125 49, -66 49, -66 24, -125 24))"

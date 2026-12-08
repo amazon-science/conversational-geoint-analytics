@@ -1,0 +1,16 @@
+# The exceptions the third-party scan applies to Fangorn's build of the Spark
+# operator controller, and to no other image. What may go here, and what each
+# entry must carry, is in CONTRIBUTING.md, "Security scan".
+vulnerabilities:
+  - id: CVE-2026-102554
+    purls:
+      - pkg:maven/com.google.guava/guava@33.4.0-jre
+      - pkg:maven/com.google.guava/guava@32.0.1-jre
+    statement: >-
+      Two Guava copies are shaded into jars spark-submit loads on every
+      submission: Hadoop's client runtime (32.0.1, through hadoop-thirdparty)
+      and Spark's network module (33.4.0). The fix is only in 33.7.2, which no
+      Hadoop release or Spark 4.0 release shades, and re-shading either jar means
+      rebuilding Hadoop or Spark. The vulnerable code is Guava's deserialization,
+      and the operator deserializes nothing with Guava.
+    expired_at: 2027-02-04

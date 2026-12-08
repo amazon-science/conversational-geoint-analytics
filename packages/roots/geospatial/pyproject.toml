@@ -1,0 +1,71 @@
+[project]
+name = "fangorn-roots-geospatial"
+version = "0.0.0"
+description = "Roots Geospatial domain — spatial analytics, geospatial, OGC, ESRI, STAC and location servers"
+requires-python = ">=3.13"
+license = {text = "MIT"}
+authors = [
+    {name = "Fangorn Team"},
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "fangorn-heartwood[mcp,aws,duckdb]",
+    "anyio>=4.16.0",
+    "async-lru>=2.4.0",
+    "defusedxml>=0.7.1",
+    "fangorn-roots-geospatial-science",
+    "geojson-pydantic>=2.2.0",
+    "geopandas==1.2.0",
+    "h3>=4.5.1",
+    "httpx==0.29.0",
+    "lxml>=6.2.1",
+    "mcp[cli]==1.30.0",
+    "numpy==2.5.5",
+    "pandas==3.1.1",
+    "pyarrow==26.0.1",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.3",
+    "pyogrio>=0.13.0",
+    "pyproj==3.8.0",
+    "fangorn-roots-core",
+    "shapely==2.2.0",
+    "fangorn-warden",
+]
+
+[build-system]
+requires = ["setuptools >=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["fangorn.roots.geospatial*"]
+
+[project.scripts]
+roots-geospatial-esri = "fangorn.roots.geospatial.esri.server:main"
+roots-geospatial-ogc = "fangorn.roots.geospatial.ogc.server:main"
+roots-geospatial-geoprocessing = "fangorn.roots.geospatial.geoprocessing.server:main"
+roots-geospatial-location = "fangorn.roots.geospatial.location.server:main"
+roots-geospatial-spatial-analytics = "fangorn.roots.geospatial.spatial_analytics.server:main"
+roots-geospatial-stac = "fangorn.roots.geospatial.stac.server:main"
+
+[tool.uv.sources]
+fangorn-heartwood = {workspace = true}
+fangorn-warden = {workspace = true}
+fangorn-roots-core = {workspace = true}
+fangorn-roots-geospatial-science = {workspace = true}
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"
+markers = [
+    "integration: marks tests as integration tests (may require external services)",
+]

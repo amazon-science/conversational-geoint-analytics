@@ -1,0 +1,105 @@
+# The exceptions trivy:scan applies to fangorn-spark, and to no other image.
+# What may go here, and what each entry must carry, is in CONTRIBUTING.md,
+# "Security scan".
+vulnerabilities:
+  # Shaded in Spark 4.1.3's Hadoop and Parquet jars and the Iceberg 1.12.0 runtime
+  - id: CVE-2025-52999
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.12.7
+    statement: &jackson >-
+      The image swaps Spark 4.1.3's own Jackson jars for 2.21.8, which fixes these.
+      The copies left are shaded into other jars, which can't be swapped: 2.12.7 in
+      Hadoop's client runtime (3.4.3 shades the same), 2.19.2 in parquet-jackson
+      1.16.0, and 2.21.4 in the Iceberg 1.12.0 Spark runtime, the latest Iceberg.
+      The code-execution flaws need polymorphic typing enabled, which the job's
+      code paths don't do, and the rest need hostile JSON, while the only JSON the
+      job reads through these copies is Iceberg table metadata that Fangorn's own
+      writers produce.
+    expired_at: &jackson-expires 2027-02-04
+  - id: CVE-2026-54512
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.7.1
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.19.2
+    statement: *jackson
+    expired_at: *jackson-expires
+  - id: CVE-2026-54513
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.7.1
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.19.2
+    statement: *jackson
+    expired_at: *jackson-expires
+  - id: CVE-2026-68494
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.12.7
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.19.2
+    statement: *jackson
+    expired_at: *jackson-expires
+  - id: CVE-2026-68497
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.19.2
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4
+    statement: *jackson
+    expired_at: *jackson-expires
+  - id: CVE-2026-89407
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.19.2
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.4
+    statement: *jackson
+    expired_at: *jackson-expires
+  - id: CVE-2026-89425
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.12.7
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.19.2
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.4
+    statement: *jackson
+    expired_at: *jackson-expires
+  - id: CVE-2026-91776
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.7.1
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.19.2
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4
+    statement: *jackson
+    expired_at: *jackson-expires
+  - id: CVE-2026-91777
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.7.1
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.19.2
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4
+    statement: *jackson
+    expired_at: *jackson-expires
+  - id: CVE-2026-102554
+    purls:
+      - pkg:maven/com.google.guava/guava@32.0.1-jre
+      - pkg:maven/com.google.guava/guava@33.4.8-jre
+      - pkg:maven/com.google.guava/guava@33.7.1-jre
+    statement: >-
+      Spark 4.1.3 ships Guava 33.4.8 as its own jar and shaded into
+      spark-network-common, Hadoop's client runtime shades 32.0.1, and the Iceberg
+      1.12.0 Spark runtime shades 33.7.1. Spark's own jar stays because the only fix
+      is 33.7.2, three minor releases past the 33.4 line Spark 4.1.3 is built
+      against, and the image swaps in patch releases only. The shaded copies can't
+      be swapped, and no Spark or Iceberg release moves to 33.7.2. The flaw needs
+      crafted serialized Guava data, and the job deserializes only what its own
+      driver and executors send each other.
+    expired_at: 2027-02-04
+
+  # Shaded in Spark 4.1.3's core jar and Hadoop's client runtime
+  - id: CVE-2026-2332
+    purls:
+      - pkg:maven/org.eclipse.jetty/jetty-http@11.0.26
+      - pkg:maven/org.eclipse.jetty/jetty-http@9.4.57.v20241219
+    statement: &spark-jetty >-
+      Jetty is shaded into Spark 4.1.3's core jar and Hadoop's client runtime, so it
+      can't be swapped, and no Spark 4.1 or Hadoop 3.4 release updates it (Hadoop
+      3.4.3 shades the same 9.4.57). Spark's copy can't be removed either: the
+      driver and executors load it at startup to build the metrics servlet's
+      handlers, web UI or not. Spark serves HTTP with it only for the driver's web
+      UI, which the compaction jobs turn off (spark.ui.enabled=false), so no Jetty
+      server listens, and the jobs reach S3 through the AWS SDK, never Hadoop's
+      Jetty.
+    expired_at: &spark-jetty-expires 2027-02-04
+  - id: CVE-2026-10050
+    purls:
+      - pkg:maven/org.eclipse.jetty/jetty-security@11.0.26
+    statement: *spark-jetty
+    expired_at: *spark-jetty-expires

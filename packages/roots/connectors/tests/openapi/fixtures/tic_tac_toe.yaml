@@ -1,0 +1,95 @@
+# Adapted from the OpenAPI Learn tic-tac-toe example
+# (learn.openapis.org). Trimmed to a compact but representative spec:
+# GET without params, GET with path params, PUT with path params + body,
+# and one operation that uses a `$ref` request body to exercise ref
+# resolution.
+openapi: 3.0.0
+info:
+  title: Tic Tac Toe
+  description: A simple API for playing tic-tac-toe.
+  version: 1.0.0
+servers:
+  - url: https://tictactoe.example.com/v1
+components:
+  schemas:
+    mark:
+      type: string
+      enum: [".", "X", "O"]
+    winner:
+      type: string
+      enum: [".", "X", "O"]
+    board:
+      type: object
+      properties:
+        winner:
+          $ref: "#/components/schemas/winner"
+paths:
+  /board:
+    get:
+      operationId: get-board
+      summary: Get the whole board
+      tags: [Gameplay]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/board"
+  /board/{row}/{column}:
+    get:
+      operationId: get-square
+      summary: Get a single board square
+      tags: [Gameplay]
+      parameters:
+        - name: row
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 3
+        - name: column
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 3
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/mark"
+    put:
+      operationId: put-square
+      summary: Set a single board square
+      tags: [Gameplay]
+      parameters:
+        - name: row
+          in: path
+          required: true
+          schema: {type: integer}
+        - name: column
+          in: path
+          required: true
+          schema: {type: integer}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/mark"
+      responses:
+        "200":
+          description: OK
+  /admin/reset:
+    post:
+      operationId: reset-game
+      summary: Reset the game
+      tags: [Admin]
+      responses:
+        "204":
+          description: Game reset

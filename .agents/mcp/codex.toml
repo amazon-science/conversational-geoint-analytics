@@ -1,0 +1,2 @@
+# Canonical Codex project configuration. `make setup-codex` symlinks this file
+# as `.codex/config.toml`, which Codex loads after the repository is trusted.

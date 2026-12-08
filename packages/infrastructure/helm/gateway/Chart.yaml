@@ -1,0 +1,9 @@
+# Fangorn Gateway - Gateway API resources
+# Deployed to fangorn-gateway namespace alongside Envoy Gateway controller
+
+apiVersion: v2
+name: fangorn-gateway
+description: Gateway API resources for Fangorn platform routing
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

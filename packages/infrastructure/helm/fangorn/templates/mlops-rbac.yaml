@@ -1,0 +1,96 @@
+{{/*
+RBAC for MLOps training job management.
+
+The chart creates the two mlops ServiceAccounts unless serviceAccount.create is
+false, and owns the Role and RoleBinding either way. Training Jobs and
+InferenceServices that roots-mlops-training creates outside the release run as these
+accounts, so they carry helm.sh/resource-policy: keep and survive a rollback or
+uninstall.
+*/}}
+
+{{- if (include "fangorn.mlopsEnabled" .) }}
+{{- if .Values.serviceAccount.create }}
+---
+# Service account used by training Jobs and built-in runtime ISVCs in the
+# mlops namespace. Has full platform role permissions (S3, Bedrock, etc.)
+# needed for MLflow artifact access during training.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "fangorn.serviceAccountName" . | default "default" }}
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mlops
+  annotations:
+    helm.sh/resource-policy: keep
+    {{- with .Values.serviceAccount.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- with include "fangorn.imagePullSecrets" . }}{{ . | nindent 0 }}{{- end }}
+---
+# Scoped service account for stateless predictor pods (ml.deploy(code=...)).
+# User-supplied code runs in these pods — minimal blast radius via
+# predictor-specific role (S3 read on predictors/* prefix only).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fangorn-predictor
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mlops-predictor
+  annotations:
+    helm.sh/resource-policy: keep
+{{- with include "fangorn.imagePullSecrets" . }}{{ . | nindent 0 }}{{- end }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fangorn.fullname" . }}-mlops-training
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mlops
+rules:
+  # Training Jobs: create/manage K8s Jobs for ML training
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  # Pod logs: read training pod output for model URI extraction
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list"]
+  # KServe: create/manage model serving endpoints. roots-mlops-capabilities lists
+  # and deletes them (its endpoint reaper deletes the ones no capability uses);
+  # `patch` lets a delete clear a finalizer that wedges it.
+  - apiGroups: ["serving.kserve.io"]
+    resources: ["inferenceservices"]
+    verbs: ["create", "get", "list", "watch", "delete", "update", "patch"]
+  - apiGroups: ["serving.kserve.io"]
+    resources: ["servingruntimes"]
+    verbs: ["get", "list"]
+  # One PodDisruptionBudget per multi-replica ISVC, owned by (and garbage
+  # collected with) the ISVC.
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fangorn.fullname" . }}-mlops-training
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mlops
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fangorn.serviceAccountName" . | default "default" }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ include "fangorn.fullname" . }}-mlops-training
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}

@@ -1,0 +1,133 @@
+---
+repos:
+  # General file checks
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-json
+      - id: trailing-whitespace
+        exclude: ^packages/ui/.*/coverage/
+
+  # CloudFormation linting
+  - repo: https://github.com/aws-cloudformation/cfn-python-lint
+    rev: v0.52.0
+    hooks:
+      - id: cfn-python-lint
+        files: .*\.yml$
+        exclude: >
+          (?x)^(
+              .pre-commit-config.yaml |
+              .*aws/ci/.* |
+              .*mkdocs.yml
+          )$
+
+  # Local hooks
+  - repo: local
+    hooks:
+      # Python linting/formatting. ruff is pinned once, in the root pyproject
+      # dev group (locked in uv.lock); these hooks run that binary, so CI lint,
+      # Renovate's postUpgradeTasks and developers all judge with one ruff.
+      # A mirror hook would be a second pin that can skew from the first.
+      - id: ruff
+        name: ruff
+        entry: uv run --no-sync ruff check --force-exclude
+        args: [--fix]
+        language: system
+        types_or: [python, pyi, jupyter]
+        require_serial: true
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --no-sync ruff format --force-exclude
+        language: system
+        types_or: [python, pyi, jupyter, markdown]
+        require_serial: true
+      # Python: UV pip-compile
+      - id: uv-pip-compile
+        name: UV pip-compile
+        entry: sh -c 'uv pip compile --no-deps pyproject.toml -o requirements.txt || true'
+        language: system
+        pass_filenames: false
+        always_run: true
+        verbose: false
+        require_serial: true
+      # Entmoot: DDD layer-boundary contracts + xylem service independence
+      - id: entmoot-import-linter
+        name: Entmoot import-linter
+        entry: bash -c 'cd src/entmoot && uv run --no-sync lint-imports'
+        language: system
+        files: '^src/entmoot/fangorn/entmoot/.*\.py$'
+        pass_filenames: false
+      - id: ui-lint
+        name: UI ESLint
+        entry: >
+          bash -c '
+            uv run python scripts/generate-openapi-schema.py &&
+            uv run python scripts/generate-entmoot-openapi-schema.py &&
+            (cd packages/ui/core && npm run codegen) &&
+            (cd packages/ui/app && npm run lint)
+          '
+        language: system
+        files: 'packages/ui/(app|core)/.*\.(ts|tsx|js|jsx)$'
+        pass_filenames: false
+      - id: ui-typecheck
+        name: UI TypeScript typecheck
+        entry: >
+          bash -c '
+            uv run python scripts/generate-openapi-schema.py &&
+            uv run python scripts/generate-entmoot-openapi-schema.py &&
+            (cd packages/ui/core && npm run codegen) &&
+            (cd packages/ui/app && npm run typecheck)
+          '
+        language: system
+        files: 'packages/ui/(app|core)/.*\.(ts|tsx)$'
+        pass_filenames: false
+      - id: cdk-lint
+        name: CDK ESLint
+        entry: bash -c 'cd packages/infrastructure/aws && npm run lint'
+        language: system
+        files: 'packages/infrastructure/aws/.*\.ts$'
+        pass_filenames: false
+      - id: openapi-codegen-check
+        name: OpenAPI codegen drift check
+        entry: >
+          bash -c '
+            uv run python scripts/generate-openapi-schema.py &&
+            uv run python scripts/generate-entmoot-openapi-schema.py &&
+            cd packages/ui/core && npm run codegen && cd ../../.. &&
+            git diff --exit-code packages/ui/core/openapi/ packages/ui/core/src/types/generated/ packages/ui/core/src/types/enums.ts ||
+            (echo "Generated types are out of date. Run: make codegen-types" && exit 1)
+          '
+        language: system
+        files: 'src/(xylem|entmoot)/.*\.py$'
+        pass_filenames: false
+      - id: helm-component-enabled-sync
+        name: Helm componentEnabled sync check
+        entry: bash packages/infrastructure/scripts/lint-component-enabled.sh
+        language: system
+        files: '^packages/infrastructure/helm/(fangorn|gateway)/templates/_helpers\.tpl$'
+        pass_filenames: false
+      # The Document Upload pane's accepted types (DOCUMENT_MIME_TYPES) must equal
+      # what text analysis can extract (SUPPORTED_MIME_TYPES). Runs the static
+      # test that parses both, so the rule lives in one place.
+      - id: document-mime-types-sync
+        name: Document upload mime types match text analysis
+        entry: uv run --no-sync pytest packages/tests/integration/test_ui_document_types.py -m static -q -p no:cacheprovider --noconftest
+        language: system
+        files: '^(packages/ui/app/hooks/use-documents\.ts|packages/roots/text/fangorn/roots/text/documents/services/documents\.py|packages/tests/integration/test_ui_document_types\.py)$'
+        pass_filenames: false
+      - id: xylem-import-linter
+        name: Xylem import-linter (DDD layers + service independence)
+        entry: bash -c 'cd src/xylem && uv run --no-sync lint-imports'
+        language: system
+        files: '^src/xylem/.*\.py$'
+        pass_filenames: false
+      # Roots is the outermost layer: it must not import the services that call
+      # it, and its domain packages must not import each other
+      # (docs/adrs/2026/q4/roots-domain-packages.md). Unenforced until a roots
+      # server holding a live entmoot client survived with only prose against it.
+      - id: roots-import-linter
+        name: Roots import-linter (domain independence, no inversion into entmoot/xylem)
+        entry: bash -c 'cd src/roots && uv run --no-sync lint-imports'
+        language: system
+        files: '^(src/roots|packages/roots|src/heartwood|src/warden|src/xylem|src/entmoot)/.*\.py$'
+        pass_filenames: false

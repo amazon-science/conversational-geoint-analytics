@@ -1,0 +1,94 @@
+name: benchmark
+description: Standard benchmark queries — these should all work against a deployed
+  Fangorn instance.
+version: '1.0'
+scenarios:
+- id: benchmark_00
+  name: What datasets are available in this workspace?
+  query: What datasets are available in this workspace?
+  category: benchmark
+  difficulty: medium
+  tier: 2
+- id: benchmark_01
+  name: What data sources and tools do you have access to?
+  query: What data sources and tools do you have access to? List them briefly.
+  category: benchmark
+  difficulty: medium
+  tier: 2
+- id: benchmark_04
+  name: Query the ESRI feature service for wildfire perime
+  query: Query the ESRI feature service for wildfire perimeters in California.
+  category: benchmark
+  difficulty: medium
+  tier: 2
+- id: benchmark_05
+  name: Get recent earthquake data from USGS for the weste
+  query: Get recent earthquake data from USGS for the western United States, magnitude
+    3.0 or greater.
+  category: benchmark
+  difficulty: medium
+  tier: 2
+- id: benchmark_06
+  name: Query NOAA weather hazards for active tornado warn
+  query: Query NOAA weather hazards for active tornado warnings in the central United
+    States.
+  category: benchmark
+  difficulty: medium
+  tier: 2
+- id: benchmark_07
+  name: Find all USGS earthquake events with magnitude gre
+  query: Find all USGS earthquake events with magnitude greater than 4.0 in the Pacific
+    Ring of Fire region and summarize the spatial distribution.
+  category: benchmark
+  difficulty: medium
+  tier: 2
+- id: benchmark_09
+  name: Get all active weather warnings from NOAA across t
+  query: Get all active weather warnings from NOAA across the entire US and summarize
+    which states have the most active alerts and what types they are.
+  category: benchmark
+  difficulty: medium
+  tier: 2
+- id: benchmark_10
+  name: Create a 10km buffer around the coordinates [2.173
+  query: Create a 10km buffer around the coordinates [2.1734, 41.3851] and find any
+    OGC features that intersect with this buffer zone.
+  category: benchmark
+  difficulty: medium
+  tier: 2
+- id: benchmark_11
+  name: 'Query USGS earthquakes near Japan and analyze the '
+  query: Query USGS earthquakes near Japan and analyze the relationship between depth
+    and magnitude. Are deeper earthquakes stronger?
+  category: benchmark
+  difficulty: medium
+  tier: 2
+- id: benchmark_12
+  name: Create a dataset of the 10 largest cities in Europ
+  query: Create a dataset of the 10 largest cities in Europe with their coordinates,
+    population, and country.
+  category: benchmark
+  difficulty: medium
+  tier: 2
+- id: benchmark_14
+  name: Get ESRI wildfire data for Oregon, then save the r
+  query: Get ESRI wildfire data for Oregon, then save the results as a dataset titled
+    'Oregon Wildfires 2024'.
+  category: benchmark
+  difficulty: medium
+  tier: 2
+- id: benchmark_15
+  name: Create a plan that queries USGS for earthquakes ab
+  query: Create a plan that queries USGS for earthquakes above magnitude 5.0 globally,
+    then runs a SQL query to count events by region.
+  category: benchmark
+  difficulty: medium
+  tier: 2
+- id: benchmark_17
+  name: Find USGS earthquakes in the Pacific Northwest, th
+  query: Find USGS earthquakes in the Pacific Northwest, then query ESRI for critical
+    infrastructure within 50km of the largest earthquakes. Assess exposure.
+  category: benchmark
+  difficulty: medium
+  tier: 2
+

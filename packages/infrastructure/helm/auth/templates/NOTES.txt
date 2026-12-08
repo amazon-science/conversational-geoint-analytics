@@ -1,0 +1,30 @@
+🔐 Fangorn Auth Stack deployed successfully!
+
+Keycloak (run by the Keycloak Operator: keycloak/{{ include "auth.keycloakName" . }})
+is available at:
+  Internal: http://{{ include "auth.keycloakName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}
+
+The realm is imported by keycloakrealmimport/fangorn. Check both with:
+  kubectl get keycloak,keycloakrealmimport -n {{ .Release.Namespace }}
+
+For local development, port-forward to access Keycloak:
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "auth.keycloakName" . }} 8080:{{ .Values.service.port }}
+
+Then access:
+  Keycloak Admin: http://localhost:8080/admin
+  Realm Config:   http://localhost:8080/realms/fangorn
+
+Admin credentials (master realm) are in the Secret
+{{ include "auth.keycloakName" . }}-bootstrap-admin:
+  kubectl get secret {{ include "auth.keycloakName" . }}-bootstrap-admin -n {{ .Release.Namespace }} -o jsonpath='{.data.password}' | base64 -d
+
+Demo users (fangorn realm):
+  analyst / analyst
+  admin / admin
+
+Configure Fangorn platform services to use:
+  WARDEN_KEYCLOAK_URL: http://{{ include "auth.keycloakName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}
+  WARDEN_KEYCLOAK_ISSUER_URL: {{ .Values.keycloak.hostname }} (must match browser access URL)
+
+IMPORTANT: The issuer URL must match how clients (browser) access Keycloak.
+For local dev with port-forward, this is http://localhost:8080.

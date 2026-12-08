@@ -1,0 +1,64 @@
+# Upstream container images mirrored to private ECR — single source of truth.
+#
+# Format (pipe-delimited, one image per line):
+#   name|source|tag|ecr_repo
+#
+# - `tag` may reference ${VARS} from operator-versions.env (resolved by the
+#   shell loader in scripts/_manifest-lib.sh after sourcing that file).
+# - `ecr_repo` is the repo path under fangorn-<env>/ in ECR. It must match
+#   what the Helm charts render (fangorn.thirdPartyImage) and is used by CDK
+#   (ecr-stack.ts) to create the repos — ECR does not auto-create on push.
+#
+# Built images: when docker/third-party/<name>/Dockerfile exists, the image
+# shipped is built from that Dockerfile FROM `source`:`tag` (passed as the
+# BASE_IMAGE build arg), and goes out under the same `ecr_repo` with its ship
+# tag, `<tag>-fangorn.<hash of its build inputs>` (image_ship_tag in
+# scripts/_manifest-lib.sh; rebuild-stamp.sh third-party/<name> lists them). A new build
+# input is a new tag, so a tag is never re-pushed with another image.
+# Each such Dockerfile fixes HIGH or CRITICAL CVEs the upstream image carries
+# (CONTRIBUTING.md, "Security scan").
+#
+# Consumed by:
+#   - scripts/mirror-base-images.sh  (connected envs: upstream → ECR)
+#   - scripts/verify-ecr-mirror.sh   (AWS: checks the mirror before operator install)
+#   - scripts/bundle.sh              (air-gapped: upstream → tarball)
+#   - scripts/install.sh             (air-gapped: reads the name→repo map that
+#                                     bundle.sh embeds in the bundle manifest)
+#   - aws/lib/stacks/ecr-stack.ts    (creates the ECR repos at synth time)
+#
+# NOTE: `ecr_repo` feeds CDK construct IDs — renaming one replaces the ECR repo.
+
+envoy-gateway|docker.io/envoyproxy/gateway|${ENVOY_GATEWAY_IMAGE_VERSION}|envoyproxy/gateway
+envoy-proxy|docker.io/envoyproxy/envoy|${ENVOY_PROXY_IMAGE_VERSION}|envoyproxy/envoy
+cert-manager-controller|quay.io/jetstack/cert-manager-controller|${CERT_MANAGER_IMAGE_VERSION}|jetstack/cert-manager-controller
+cert-manager-webhook|quay.io/jetstack/cert-manager-webhook|${CERT_MANAGER_IMAGE_VERSION}|jetstack/cert-manager-webhook
+cert-manager-cainjector|quay.io/jetstack/cert-manager-cainjector|${CERT_MANAGER_IMAGE_VERSION}|jetstack/cert-manager-cainjector
+cert-manager-startupapicheck|quay.io/jetstack/cert-manager-startupapicheck|${CERT_MANAGER_IMAGE_VERSION}|jetstack/cert-manager-startupapicheck
+external-secrets|ghcr.io/external-secrets/external-secrets|${EXTERNAL_SECRETS_IMAGE_VERSION}|external-secrets/external-secrets
+external-dns|registry.k8s.io/external-dns/external-dns|${EXTERNAL_DNS_IMAGE_VERSION}|external-dns/external-dns
+metrics-server|registry.k8s.io/metrics-server/metrics-server|${METRICS_SERVER_IMAGE_VERSION}|metrics-server/metrics-server
+otel-collector|docker.io/otel/opentelemetry-collector|${OTEL_COLLECTOR_IMAGE_VERSION}|otel/opentelemetry-collector
+grafana-tempo|docker.io/grafana/tempo|${GRAFANA_TEMPO_IMAGE_VERSION}|grafana/tempo
+grafana|docker.io/grafana/grafana|${GRAFANA_IMAGE_VERSION}|grafana/grafana
+adot-collector|public.ecr.aws/aws-observability/aws-otel-collector|${ADOT_COLLECTOR_IMAGE_VERSION}|aws-observability/aws-otel-collector
+dbmate|ghcr.io/amacneil/dbmate|${DBMATE_VERSION}|amacneil/dbmate
+kubectl|docker.io/alpine/kubectl|${KUBECTL_VERSION}|alpine/kubectl
+postgres|docker.io/library/postgres|${POSTGRES_VERSION}|library/postgres
+keycloak|quay.io/keycloak/keycloak|${KEYCLOAK_VERSION}|keycloak/keycloak
+keycloak-operator|quay.io/keycloak/keycloak-operator|${KEYCLOAK_OPERATOR_VERSION}|keycloak/keycloak-operator
+valkey|docker.io/valkey/valkey|${VALKEY_VERSION}|valkey/valkey
+litellm|ghcr.io/berriai/litellm|${LITELLM_IMAGE_VERSION}|berriai/litellm
+ollama|docker.io/ollama/ollama|${OLLAMA_IMAGE_VERSION}|ollama/ollama
+spark-operator-controller|ghcr.io/kubeflow/spark-operator/controller|${SPARK_OPERATOR_VERSION}|kubeflow/spark-operator/controller
+flink-operator|ghcr.io/apache/flink-kubernetes-operator|${FLINK_OPERATOR_IMAGE_TAG}|apache/flink-kubernetes-operator
+kserve-storage-initializer|docker.io/kserve/storage-initializer|${KSERVE_SERVING_IMAGE_VERSION}|kserve/storage-initializer
+kserve-sklearnserver|docker.io/kserve/sklearnserver|${KSERVE_SERVING_IMAGE_VERSION}|kserve/sklearnserver
+kserve-controller|docker.io/kserve/kserve-controller|${KSERVE_SERVING_IMAGE_VERSION}|kserve/kserve-controller
+cloudnative-pg|ghcr.io/cloudnative-pg/cloudnative-pg|${CNPG_OPERATOR_IMAGE_VERSION}|cloudnative-pg/cloudnative-pg
+cnpg-postgresql|ghcr.io/cloudnative-pg/postgresql|${CNPG_POSTGRES_IMAGE_VERSION}|cloudnative-pg/postgresql
+valkey-operator|ghcr.io/valkey-io/valkey-operator|${VALKEY_OPERATOR_IMAGE_VERSION}|valkey-io/valkey-operator
+opentelemetry-operator|ghcr.io/open-telemetry/opentelemetry-operator/opentelemetry-operator|${OTEL_OPERATOR_IMAGE_VERSION}|open-telemetry/opentelemetry-operator/opentelemetry-operator
+grafana-operator|ghcr.io/grafana/grafana-operator|${GRAFANA_OPERATOR_IMAGE_VERSION}|grafana/grafana-operator
+fluent-operator|ghcr.io/fluent/fluent-operator/fluent-operator|${FLUENT_OPERATOR_IMAGE_VERSION}|fluent/fluent-operator/fluent-operator
+fluent-bit|ghcr.io/fluent/fluent-operator/fluent-bit|${FLUENT_OPERATOR_FLUENT_BIT_IMAGE_VERSION}|fluent/fluent-operator/fluent-bit
+kube-rbac-proxy|quay.io/brancz/kube-rbac-proxy|${KUBE_RBAC_PROXY_IMAGE_VERSION}|brancz/kube-rbac-proxy

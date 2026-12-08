@@ -1,0 +1,40 @@
+# ReferenceGrant allows HTTPRoutes and SecurityPolicies in gateway namespace
+# to reference Services in the platform namespace
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-gateway-to-platform
+  namespace: {{ .Values.platform.namespace }}
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: {{ .Release.Namespace }}
+    - group: gateway.envoyproxy.io
+      kind: SecurityPolicy
+      namespace: {{ .Release.Namespace }}
+  to:
+    - group: ""
+      kind: Service
+
+{{- if (include "gateway.mlopsEnabled" .) }}
+---
+# ReferenceGrant allows gateway HTTPRoutes to reference Services in the
+# mlops namespace (MLflow tracking server).
+# Gated by the effective MLOps switch (features.mlops AND mlops.enabled) like
+# every other mlops template — reading mlops.enabled directly created this grant
+# and its namespace in a lite deploy that has no MLflow to point at.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-gateway-to-mlops
+  namespace: {{ .Values.mlops.namespace | default "fangorn-mlops" }}
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: {{ .Release.Namespace }}
+  to:
+    - group: ""
+      kind: Service
+{{- end }}

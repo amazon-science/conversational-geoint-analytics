@@ -1,0 +1,123 @@
+[project]
+name = "fangorn-xylem"
+version = "0.0.0"
+description = "Xylem - Data Transport Layer for the Fangorn Platform"
+requires-python = ">=3.13"
+license = {text = "MIT"}
+authors = [
+    {name = "Fangorn Team"},
+]
+keywords = [
+    "GIS",
+    "Geospatial",
+    "Data",
+    "Analytics",
+    "Query Engine",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: GIS",
+    "Topic :: Database",
+]
+dependencies = [
+    "fangorn-heartwood[mcp,aws]",
+    "pyiceberg[s3fs,sql-postgres]>=0.12.0",
+    # SQLAlchemy 2.1 resolves a driverless ``postgresql://`` URL to psycopg
+    # (psycopg3) instead of psycopg2, and IcebergCatalogReader hands the
+    # driverless ICEBERG_CATALOG_URI straight to PyIceberg's SqlCatalog. The
+    # ``sql-postgres`` extra above only brings psycopg2, so name psycopg3
+    # explicitly rather than relying on SQLAlchemy's default.
+    "psycopg[binary]>=3.3.9",
+    "fangorn-warden",
+    # DuckDB binary extensions are pre-installed into /opt/duckdb/extensions
+    # (fetched for heartwood's duckdb pin by scripts/fetch-build-inputs.sh) and
+    # discovered via the DUCKDB_EXTENSION_DIR env var; Renovate moves every
+    # duckdb pin in one MR (duckdb-stack). Nothing downloads an extension at
+    # runtime: the dev image bakes the same cache for unit tests.
+    "duckdb==1.5.6",
+    "geopandas==1.2.0",
+    "geojson-pydantic>=2.2.0",
+    "h3>=4.5.1",
+    "pandas==3.1.1",
+    "pyarrow==26.0.1",
+    "fastapi==0.165.0",
+    # Floor only — uv.lock carries the exact version, bounded by aiobotocore's
+    # botocore cap (heartwood[aws]). An exact pin goes unsatisfiable when
+    # renovate bumps it past that cap (MR !529).
+    "boto3>=1.40.61",
+    "botocore>=1.40.61",
+    "jsonschema>=4.26.0",
+    "numpy>=2.5.5",
+    "shapely>=2.2.0",
+    "asyncpg>=0.32.0",
+    # Compute a scheduled script's next run time server-side for the scripts
+    # viewport (matches entmoot's scheduler, which also uses croniter).
+    "croniter>=7.0.0",
+]
+
+[project.scripts]
+xylem-server = "fangorn.xylem.api.rest.main:main"
+
+[build-system]
+requires = ["setuptools >=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["fangorn.xylem*"]
+
+[tool.uv.sources]
+fangorn-heartwood = { workspace = true }
+fangorn-warden = { workspace = true }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"
+markers = [
+    "slow: marks tests as slow running",
+]
+
+# import-linter — enforce DDD layer boundaries and service independence
+# (run: `uv run --package fangorn-xylem lint-imports --config src/xylem/pyproject.toml`).
+# Dependencies flow inward: api -> application -> domain; infrastructure
+# implements domain ports. The domain layer stays pure. Xylem and entmoot are
+# independent microservices that talk over HTTP, never via imports.
+[tool.importlinter]
+# entmoot is a root package too: import-linter rejects a subpackage of an external
+# package (fangorn.entmoot) as a forbidden module, so it must be internal.
+root_packages = ["fangorn.xylem", "fangorn.entmoot"]
+
+[[tool.importlinter.contracts]]
+name = "Domain is pure (no application/infrastructure/api imports)"
+type = "forbidden"
+source_modules = ["fangorn.xylem.domain"]
+forbidden_modules = [
+    "fangorn.xylem.application",
+    "fangorn.xylem.infrastructure",
+    "fangorn.xylem.api",
+]
+
+[[tool.importlinter.contracts]]
+name = "Infrastructure does not import application or api"
+type = "forbidden"
+source_modules = ["fangorn.xylem.infrastructure"]
+forbidden_modules = ["fangorn.xylem.application", "fangorn.xylem.api"]
+
+[[tool.importlinter.contracts]]
+name = "Application does not import api"
+type = "forbidden"
+source_modules = ["fangorn.xylem.application"]
+forbidden_modules = ["fangorn.xylem.api"]
+
+[[tool.importlinter.contracts]]
+name = "Xylem and entmoot are independent (no cross-imports)"
+type = "forbidden"
+source_modules = ["fangorn.xylem"]
+forbidden_modules = ["fangorn.entmoot"]

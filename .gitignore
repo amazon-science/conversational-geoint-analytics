@@ -1,0 +1,168 @@
+example-settings.yaml
+.build/
+
+*~
+*#
+*.swp
+*.venv
+.envrc
+
+*.DS_Store
+
+# Draw.io backup files
+*.bkp
+
+# Environment files (if any local overrides are created).
+# .env.template is the checked-in scaffold — ignore everything else.
+.env
+.env.*
+!.env.template
+
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+/.coverage
+/.coverage.*
+coverage.xml
+htmlcov/
+coverage/
+/.cache
+/.pytest_cache
+/.mypy_cache
+.hypothesis/
+
+/doc/_apidoc/
+/build
+/packages/**/build/
+/src/**/build/
+/ui/build
+/site/
+/public/
+
+# Node.js
+node_modules/
+# npm's install staging dir (renamed to node_modules on success); a leftover
+# dangling ``.node_modules-<hash>`` symlink must never be committed — Next 16's
+# build stats it and dies with ENOENT.
+.node_modules-*
+dist/
+*.tsbuildinfo
+coverage/
+
+.clinerules
+.tmp
+.vscode
+.kiro/specs
+.kube/
+
+# Evaluation results
+eval/results/*
+!eval/results/.gitkeep
+packages/tests/eval/answer_quality/baselines/v*.json
+packages/tests/eval/graft/baselines/v*.json
+# Nightly repeated-call test output
+invocation-report.json
+
+# Helm chart dependencies (downloaded tgz files)
+packages/infrastructure/helm/**/charts/*.tgz
+charts/*.tgz
+*.tgz
+
+# Coverage reports
+packages/ui/app/coverage/
+coverage/
+
+# Playwright test artifacts
+packages/ui/app/test-results/
+packages/ui/app/playwright-report/
+packages/ui/app/playwright/.cache/
+packages/ui/app/playwright/.auth/
+packages/ui/app/tests/e2e/**/*-snapshots/
+test-results/
+playwright-report/
+.playwright-mcp/
+packages/infrastructure/helm/fangorn/charts/
+
+#Scratch
+scratch/
+
+.superpowers/
+
+# Pod logs collected by failed verify jobs
+verify-logs/
+
+
+# Generated changelog (release-time generation from conventional commits)
+CHANGELOG.md
+
+# OpenAPI codegen artifacts (regenerated via make codegen-types)
+packages/ui/core/openapi/
+packages/ui/core/src/types/generated/
+docs/superpowers/*
+
+# Agent harness compatibility (generated via `make setup-<harness>`)
+.claude/
+.codex/
+.mcp.json
+CLAUDE.md
+**/CLAUDE.md
+node_modules
+
+# Local agent planning notes (per CLAUDE.md workflow); not for the repo
+tasks/
+
+# Personal local-dev cluster overlays. Scaffold your own env with
+#   TARGET=dev-<you> make new-env
+# and it stays out of git. Only the shared, maintained overlays (template,
+# integ, review, local) are tracked; anything matching dev-* is yours.
+# `make new-env` writes two paths, so both are ignored.
+packages/infrastructure/clusters/dev-*/
+packages/infrastructure/config/deployments/dev-*.yaml
+
+# NPE / CA cert MATERIAL (never commit private keys). The certs manifest
+# (<target>-certs.yaml) names files + secrets and is safe to commit; the PEM
+# files it points at live in a `certs/` dir that materialize-certs.sh reads at
+# deploy time and must stay out of git.
+packages/infrastructure/config/deployments/certs/
+packages/infrastructure/config/deployments/**/certs/
+packages/infrastructure/config/deployments/*.pem
+packages/infrastructure/config/deployments/*.crt
+packages/infrastructure/config/deployments/*.key
+
+# Local MLflow tracking DB (dev artifact; real MLflow uses mlflow-db-credentials)
+mlflow.db
+
+# Local OMTAD + replay data (downloaded/derived by prepare-replay-dataset.sh; ~180MB)
+data/
+
+# Generated CycloneDX SBOMs (`make sbom`). Derived from uv.lock,
+# package-lock.json and the Dockerfiles, so a committed copy could only go stale
+# against its own inputs.
+sbom/
+
+# Rendered diagram exports. The `.drawio` files are the source and are tracked;
+# an exported image is derived from them, so a committed copy only goes stale
+# against its own source. Export locally when you need one.
+docs/architecture/*.png
+
+# Image build inputs (scripts/fetch-build-inputs.sh) and the operator-owned
+# build overrides; releases never ship the overrides (build-from-source.md).
+packages/infrastructure/docker/build-inputs/
+packages/infrastructure/docker/build-sources.local.env
+packages/infrastructure/docker/ca/*
+!packages/infrastructure/docker/ca/README.md
+
+# kiro-cli agent-upgrade backups
+.kiro/agents/*.bak
+
+# CDK's context-lookup cache records account IDs, AZs and hosted zones of
+# whoever last ran a lookup: per-deployer state, not source.
+packages/infrastructure/aws/cdk.context.json
+
+# Merge-conflict leftovers
+*.orig
+
+# Local issue drafts (never committed)
+.gitlab/

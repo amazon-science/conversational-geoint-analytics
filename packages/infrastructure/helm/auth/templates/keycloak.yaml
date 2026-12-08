@@ -1,0 +1,124 @@
+# Keycloak Identity Provider — a `k8s.keycloak.org/v2beta1` Keycloak, reconciled
+# by the Keycloak Operator (scripts/keycloak-operator.sh, run from
+# install-operators.sh). The operator owns the StatefulSet and its Services; the
+# chart owns the CR, the bootstrap-admin Secret and the alias Service below.
+{{- if .Values.keycloak.enabled }}
+{{- $name := include "auth.keycloakName" . }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}-bootstrap-admin
+  labels:
+    {{- include "auth.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak
+type: kubernetes.io/basic-auth
+stringData:
+  username: {{ required "keycloak.auth.adminUser is required" .Values.keycloak.auth.adminUser | quote }}
+  password: {{ required "keycloak.auth.adminPassword is required" .Values.keycloak.auth.adminPassword | quote }}
+---
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "auth.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak
+spec:
+  instances: 1
+  image: {{ include "auth.thirdPartyImage" (dict "root" . "registry" (.Values.keycloak.image.registry | default "") "image" .Values.keycloak.image.repository "tag" (required "keycloak.image.tag is required (a copy of KEYCLOAK_VERSION in operator-versions.env)" .Values.keycloak.image.tag)) }}
+  # The CR has no pull-policy field: the operator sets it on the StatefulSet from
+  # kc.operator.keycloak.image-pull-policy (keycloak-operator.sh).
+  # The stock image, not one pre-built with `kc.sh build`: the operator then runs
+  # `start` (production mode) and builds on every boot, which slows each start.
+  startOptimized: false
+  {{- if .Values.postgresql.enabled }}
+  db:
+    vendor: postgres
+    # The alias Service in postgresql.yaml, pointed at the CNPG primary.
+    host: {{ include "auth.fullname" . }}-postgresql
+    port: 5432
+    database: {{ .Values.postgresql.auth.database | quote }}
+    usernameSecret:
+      name: {{ include "auth.fullname" . }}-postgresql-owner
+      key: username
+    passwordSecret:
+      name: {{ include "auth.fullname" . }}-postgresql-owner
+      key: password
+  {{- end }}
+  bootstrapAdmin:
+    user:
+      secret: {{ $name }}-bootstrap-admin
+  http:
+    httpEnabled: true
+    httpPort: 8080
+  hostname:
+    # The URL clients (the browser) reach Keycloak at: the issuer of every token.
+    hostname: {{ required "keycloak.hostname is required (helm-deploy-auth.sh sets it per mode)" .Values.keycloak.hostname | quote }}
+    strict: false
+  {{- with .Values.keycloak.proxyHeaders }}
+  proxy:
+    headers: {{ . | quote }}
+  {{- end }}
+  ingress:
+    # Reached through the alias Service (local) or the gateway (AWS).
+    enabled: false
+  resources:
+    {{- toYaml .Values.keycloak.resources | nindent 4 }}
+  {{- /* Pod settings (global.*): the CR's own imagePullSecrets and env; extra
+       volumes and mounts have no first-class field, so they go through the
+       operator's pod-template merge on the `keycloak` container. */}}
+  {{- with .Values.global.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  env:
+    # Java memory settings to prevent OOM on resource-constrained environments.
+    - name: JAVA_OPTS_KC_HEAP
+      value: {{ .Values.keycloak.heap | quote }}
+    {{- with include "auth.extraEnv" . }}{{ . | nindent 4 }}{{- end }}
+  {{- if or .Values.global.extraVolumes .Values.global.extraVolumeMounts }}
+  unsupported:
+    podTemplate:
+      spec:
+        {{- with include "auth.extraVolumes" . }}
+        volumes:
+          {{- . | nindent 10 }}
+        {{- end }}
+        {{- with include "auth.extraVolumeMounts" . }}
+        containers:
+          - name: keycloak
+            volumeMounts:
+              {{- . | nindent 14 }}
+        {{- end }}
+  {{- end }}
+  {{- with .Values.keycloak.additionalOptions }}
+  additionalOptions:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+# The Service every consumer already uses (port-forward.sh, the platform's
+# identity URL, KEYCLOAK_INTERNAL_URL, WARDEN_SERVICE_TOKEN_URL), aimed at the
+# operator's Keycloak pods. The operator's own Service is
+# <name>-service; this one keeps the name, type and port consumers expect.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "auth.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: 8080
+      protocol: TCP
+      name: http
+      {{- if .Values.service.nodePort }}
+      nodePort: {{ .Values.service.nodePort }}
+      {{- end }}
+  selector:
+    # The labels the operator puts on every Keycloak pod it runs.
+    app: keycloak
+    app.kubernetes.io/instance: {{ $name }}
+{{- end }}

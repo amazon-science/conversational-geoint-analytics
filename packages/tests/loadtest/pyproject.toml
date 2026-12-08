@@ -1,0 +1,17 @@
+[project]
+name = "fangorn-loadtest"
+version = "0.0.0"
+description = "Locust load tests for Xylem — stress DuckDB pool, timeout stacking, and concurrent query handling"
+requires-python = ">=3.13"
+license = { text = "MIT" }
+
+dependencies = [
+    "locust>=2.46.2",
+]
+
+[build-system]
+requires = ["setuptools >= 70.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]

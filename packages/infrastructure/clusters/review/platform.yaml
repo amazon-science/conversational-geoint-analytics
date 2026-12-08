@@ -1,0 +1,110 @@
+# Platform secrets — shared by review slots (pipeline/review_env.yml) and integ.
+#
+# Applied via envsubst:
+#   envsubst < clusters/review/platform.yaml | kubectl apply -f -
+#
+# Required env vars: TARGET, AWS_DEFAULT_REGION
+#
+# Contains ClusterSecretStore and ExternalSecrets (one fed by an in-cluster Password generator).
+# Helm deployments are done directly (no Flux HelmRelease).
+---
+# ClusterSecretStore for AWS Secrets Manager
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: aws-secrets-manager
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+      region: ${AWS_DEFAULT_REGION}
+      auth: {}
+---
+# The master database credential ExternalSecret (db-credentials →
+# fangorn-db-credentials) lives in platform-password-secrets.yaml, applied only
+# under password auth. This posture runs IAM database auth (database.iamAuth):
+# every client — services, the Iceberg catalog consumers, MLflow, db-init —
+# authenticates with a per-connection IAM token, and the Postgres login roles
+# have no password at all.
+---
+# ExternalSecret for auth secrets (JWT_SECRET + Cognito client secret)
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: auth-secrets
+  namespace: fangorn-platform
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: aws-secrets-manager
+    kind: ClusterSecretStore
+  target:
+    name: fangorn-auth-secrets
+  data:
+    - secretKey: JWT_SECRET
+      remoteRef:
+        key: fangorn-${TARGET}-auth-secrets
+        property: jwt_secret
+    - secretKey: COGNITO_CLIENT_SECRET
+      remoteRef:
+        key: fangorn-${TARGET}-auth-secrets
+        property: cognito_client_secret
+    - secretKey: COGNITO_MACHINE_CLIENT_SECRET
+      remoteRef:
+        key: fangorn-${TARGET}-auth-secrets
+        property: cognito_machine_client_secret
+---
+# ExternalSecret for CI test client credentials (all 7 test identities)
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: test-client-secrets
+  namespace: fangorn-platform
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: aws-secrets-manager
+    kind: ClusterSecretStore
+  target:
+    name: fangorn-test-client-secrets
+  dataFrom:
+    - extract:
+        key: fangorn-${TARGET}-test-client-secrets
+---
+# Master key shared by the LiteLLM proxy (litellm.envFromSecret) and Entmoot's
+# openai_compatible adapter (entmoot.openaiCompatible.apiKeySecret). Both must
+# read the same key or every call through the proxy 401s. Generated in-cluster
+# by an ESO Password generator rather than committed: nothing outside the review
+# slot ever needs it. refreshInterval "0" generates it once, so the key never
+# rotates under running pods.
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: litellm-master-key
+  namespace: fangorn-platform
+spec:
+  length: 48
+  digits: 8
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: litellm-dev-secret
+  namespace: fangorn-platform
+spec:
+  refreshInterval: "0"
+  target:
+    name: litellm-dev-secret
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: litellm-master-key
+      rewrite:
+        - regexp:
+            source: "password"
+            target: "master-key"

@@ -1,0 +1,181 @@
+name: maritime_patterns
+description: >
+  Maritime AIS anomaly detection through the code-native chat agent.
+  Mirrors eval_summary.pdf methodology — synthetic pattern detection tasks
+  at multiple prompt levels. Scored 0-1 (detection accuracy/F1).
+  Agent writes Python using SDK methods (data.query, analytics.sql, geo.*)
+  to detect vessel behavior anomalies.
+version: "2.0"
+scenarios:
+  # ── Tier 1: Basic single-vessel anomalies ──────────────────────────
+
+  - id: transmission_gap_l1
+    name: Transmission gap (L1 — type name only)
+    query: "Detect transmission_gap patterns in the provided AIS data"
+    category: maritime_anomaly
+    difficulty: medium
+    tier: 1
+    prompt_level: L1
+    tags: [ais, dark_vessel, single_vessel, tier1, cedar]
+    ground_truth:
+      pattern_type: transmission_gap
+      description: "Vessel stops transmitting AIS for an extended period (goes dark)"
+      detection_criteria: "gap between consecutive reports > 6 hours"
+
+  - id: transmission_gap_l2
+    name: Transmission gap (L2 — method guidance)
+    query: >
+      Analyze AIS track data to find vessels that stopped transmitting
+      for more than 6 hours. Use analytics.sql to compute time gaps
+      between consecutive position reports per MMSI, ordered by timestamp.
+      A transmission gap means the vessel went dark.
+    category: maritime_anomaly
+    difficulty: easy
+    tier: 1
+    prompt_level: L2
+    tags: [ais, dark_vessel, single_vessel, tier1, cedar]
+    ground_truth:
+      pattern_type: transmission_gap
+      min_gap_hours: 6
+      sql_hint: "LAG(timestamp) OVER (PARTITION BY mmsi ORDER BY timestamp)"
+
+  - id: speed_anomaly_l1
+    name: Speed anomaly (L1 — type name only)
+    query: "Detect speed_anomaly patterns in the provided AIS data"
+    category: maritime_anomaly
+    difficulty: medium
+    tier: 1
+    prompt_level: L1
+    tags: [ais, speed, single_vessel, tier1, cedar]
+    ground_truth:
+      pattern_type: speed_anomaly
+      description: "Vessel exhibits abnormal speed compared to vessel type profile"
+      detection_criteria: "speed > 2 stddev from mean for vessel_type"
+
+  - id: speed_anomaly_l2
+    name: Speed anomaly (L2 — method guidance)
+    query: >
+      Analyze AIS data to identify vessels moving at speeds that are
+      statistically abnormal for their vessel type. Use analytics.sql
+      to compute mean and stddev speed per vessel_type, then flag
+      individual reports where speed exceeds 2 standard deviations
+      above the type mean.
+    category: maritime_anomaly
+    difficulty: easy
+    tier: 1
+    prompt_level: L2
+    tags: [ais, speed, single_vessel, tier1, cedar]
+    ground_truth:
+      pattern_type: speed_anomaly
+      threshold_stddev: 2
+      sql_hint: "AVG(speed) OVER (PARTITION BY vessel_type), STDDEV(speed) OVER ..."
+
+  # ── Tier 2: Behavioral patterns ────────────────────────────────────
+
+  - id: loitering_l1
+    name: Loitering (L1 — type name only)
+    query: "Detect loitering patterns in the provided AIS data"
+    category: maritime_anomaly
+    difficulty: hard
+    tier: 2
+    prompt_level: L1
+    tags: [ais, loitering, spatial_confinement, tier2, cedar]
+    ground_truth:
+      pattern_type: loitering
+      description: "Vessel remains in a small geographic area for extended time"
+      detection_criteria: "spatial extent < 1nm over > 4 hours"
+
+  - id: loitering_l2
+    name: Loitering (L2 — method guidance)
+    query: >
+      Find vessels that remain confined to a small area for extended
+      periods. Use analytics.sql with spatial functions to compute
+      the bounding box extent (max_lon - min_lon, max_lat - min_lat)
+      of each vessel's track within sliding 4-hour windows. Flag
+      vessels where extent is less than 0.01 degrees (~1nm) for any
+      window exceeding 4 hours.
+    category: maritime_anomaly
+    difficulty: medium
+    tier: 2
+    prompt_level: L2
+    tags: [ais, loitering, spatial_confinement, tier2, cedar]
+    ground_truth:
+      pattern_type: loitering
+      max_extent_degrees: 0.01
+      min_duration_hours: 4
+
+  - id: lane_deviation_l1
+    name: Lane deviation (L1 — type name only)
+    query: "Detect lane_deviation patterns in the provided AIS data"
+    category: maritime_anomaly
+    difficulty: medium
+    tier: 2
+    prompt_level: L1
+    tags: [ais, routing, corridor, tier2, cedar]
+    ground_truth:
+      pattern_type: lane_deviation
+      description: "Vessel deviates from established shipping corridor mid-voyage"
+
+  # ── Tier 3: Multi-vessel patterns ──────────────────────────────────
+
+  - id: rendezvous_l1
+    name: Rendezvous (L1 — type name only)
+    query: "Detect rendezvous patterns in the provided AIS data"
+    category: maritime_anomaly
+    difficulty: hard
+    tier: 3
+    prompt_level: L1
+    tags: [ais, multi_vessel, meeting, tier3, cedar]
+    ground_truth:
+      pattern_type: rendezvous
+      description: "Two vessels converge, meet at sea, then diverge"
+      detection_criteria: "distance < 0.5nm for > 30min then separation"
+
+  - id: identity_switch_l1
+    name: Identity switch (L1 — type name only)
+    query: "Detect identity_switch patterns in the provided AIS data"
+    category: maritime_anomaly
+    difficulty: hard
+    tier: 3
+    prompt_level: L1
+    tags: [ais, spoofing, mmsi, tier3, cedar]
+    ground_truth:
+      pattern_type: identity_switch
+      description: "Two vessels swap identities (MMSI spoofing)"
+      detection_criteria: "same MMSI reported from two distant locations simultaneously"
+
+  # ── Tier 4: Complex multi-entity patterns ──────────────────────────
+
+  - id: coordinated_movement_l1
+    name: Coordinated movement (L1 — type name only)
+    query: "Detect coordinated_movement patterns in the provided AIS data"
+    category: maritime_anomaly
+    difficulty: hard
+    tier: 4
+    prompt_level: L1
+    tags: [ais, multi_vessel, formation, tier4, cedar]
+    ground_truth:
+      pattern_type: coordinated_movement
+      description: "Multiple vessels move in coordinated formation"
+      detection_criteria: "3+ vessels maintain consistent relative positions and correlated speed changes"
+
+  - id: coordinated_movement_l2
+    name: Coordinated movement (L2 — method guidance)
+    query: >
+      Analyze AIS data to find groups of 3+ vessels that maintain
+      consistent relative positions and headings over time. Use
+      analytics.sql to compute pairwise distances between all vessels
+      at each timestamp, then identify vessel pairs where distance
+      variance is < 0.1nm over a 2+ hour window. Group connected
+      pairs into clusters. Coordinated movement may indicate convoy
+      operations, formation sailing, or illegal fleet fishing.
+    category: maritime_anomaly
+    difficulty: hard
+    tier: 4
+    prompt_level: L2
+    tags: [ais, multi_vessel, formation, tier4, cedar]
+    ground_truth:
+      pattern_type: coordinated_movement
+      min_vessels: 3
+      max_distance_variance_nm: 0.1
+      min_duration_hours: 2

@@ -1,0 +1,48 @@
+# UI base image — Node.js with all npm dependencies pre-installed.
+# CI rebuilds it when an input in check-if-ui-base-context-changed's HASH_PATHS
+# changes. Branch-agnostic: shared across all branches with identical lockfiles.
+#
+# Build (with the package sources in build-sources.local.env):
+#   make build-ui-base
+
+# Package sources; build-sources.local.env overrides them (build-from-source.md).
+ARG NODE_IMAGE=public.ecr.aws/docker/library/node
+FROM ${NODE_IMAGE}:24-alpine AS base
+
+# CKV_DOCKER_2: Base image is never run as a container — health checks
+# are defined in the final multi-stage Dockerfile and k8s pod spec.
+HEALTHCHECK NONE
+
+# Bust Kaniko layer cache for security patches. CI passes the current week
+# (e.g., 2026-W20) so apk upgrade runs at least weekly against live repos.
+ARG SECURITY_PATCH_EPOCH=local
+ARG APK_MIRROR=
+ARG NPM_REGISTRY=
+COPY packages/infrastructure/docker/ca/ /tmp/build-ca/
+COPY packages/infrastructure/docker/build-sources.sh /usr/local/bin/build-sources.sh
+RUN build-sources.sh && rm -rf /tmp/build-ca /usr/local/bin/build-sources.sh
+# alpine-baselayout 3.7.2 breaks in Kaniko (tries to rm read-only /var/run/secrets)
+RUN apk update && apk upgrade --no-cache --ignore alpine-baselayout --ignore alpine-baselayout-data
+
+# NOTE: npm is upgraded only in the runtime-base stage of the service Dockerfile.
+# Base image's npm binary is never copied into prod (only /app/node_modules is),
+# so upgrading here would add ~43 MB to the base layer cache for no benefit.
+
+WORKDIR /app
+
+# Copy workspace SDK packages as raw TypeScript source — no pre-build step needed.
+# Next.js transpilePackages in next.config.ts compiles these at dev/build time.
+COPY packages/ui/core/package.json packages/ui/core/
+COPY packages/ui/core/src/ packages/ui/core/src/
+COPY packages/ui/react/package.json packages/ui/react/
+COPY packages/ui/react/src/ packages/ui/react/src/
+COPY packages/ui/plugins/package.json packages/ui/plugins/
+COPY packages/ui/plugins/src/ packages/ui/plugins/src/
+
+# Copy root package.json + lockfile with workspaces config, then app package.json
+COPY package.json package-lock.json ./
+COPY packages/ui/app/package.json packages/ui/app/
+
+# npm ci requires a lockfile and is stricter/faster than npm install.
+# --legacy-peer-deps: prosemirror-view peer conflict with @handlewithcare/react-prosemirror
+RUN npm ci --legacy-peer-deps

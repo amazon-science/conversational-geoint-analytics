@@ -1,0 +1,42 @@
+# The exceptions trivy:scan applies to fangorn-flink and fangorn-flink-dev, and
+# to no other image. What may go here, and what each entry must carry, is in
+# CONTRIBUTING.md, "Security scan".
+vulnerabilities:
+  # Shaded in the Iceberg 1.12.0 Flink runtime
+  - id: CVE-2026-89407
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.22.2
+    statement: &jackson >-
+      Jackson 2.22.2 is shaded into the Iceberg 1.12.0 Flink runtime, the latest
+      Iceberg, under org.apache.iceberg.shaded, so no Jackson jar the image adds
+      replaces it; only a rebuilt Iceberg runtime would. The image runs no job and
+      the chart deploys none, so nothing loads it today. The code-execution flaws
+      need polymorphic typing enabled, and the rest need hostile JSON, while
+      Iceberg reads only the table metadata Fangorn's own writers produce.
+    expired_at: &jackson-expires 2027-02-04
+  - id: CVE-2026-89425
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.22.2
+    statement: *jackson
+    expired_at: *jackson-expires
+  - id: CVE-2026-91776
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.22.2
+    statement: *jackson
+    expired_at: *jackson-expires
+  - id: CVE-2026-91777
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.22.2
+    statement: *jackson
+    expired_at: *jackson-expires
+  - id: CVE-2026-102554
+    purls:
+      - pkg:maven/com.google.guava/guava@33.7.1-jre
+    statement: >-
+      Guava 33.7.1 is shaded into the Iceberg 1.12.0 Flink runtime under
+      org.apache.iceberg.relocated, so no Guava jar the image adds replaces it, and
+      no Iceberg release moves to the fixed 33.7.2. The image runs no job and the
+      chart deploys none, so nothing loads it today. The flaw needs crafted
+      serialized Guava data, and a Flink job deserializes only what its own job and
+      task managers send each other.
+    expired_at: 2027-02-04

@@ -1,0 +1,177 @@
+{{/*
+The trace/metrics collector: ONE `opentelemetry.io/v1beta1` OpenTelemetryCollector
+named `otel`, reconciled by the OpenTelemetry Operator (install-operators.sh, both
+modes). The operator names what it creates after the CR plus `-collector`, so the
+Deployment and the Service are `otel-collector` — the name every platform overlay's
+`otelEndpoint` points at (otel-collector.fangorn-observability.svc:4317), the frozen
+integ one included. Renaming the CR breaks every exporter.
+
+One CR, two tracks:
+  - local: the core collector, OTLP in; traces out to Tempo, logs (from
+    Fluent Bit) to the debug exporter.
+  - aws (or adotCollector.enabled): the ADOT collector under the
+    fangorn-observability ServiceAccount (Pod Identity), exporting traces to
+    X-Ray and metrics to CloudWatch EMF in the environment's own namespace.
+
+upgradeStrategy none: the operator never rewrites this config on an operator
+upgrade, so what renders here is what runs. A config change rolls the pods on
+its own — the operator hashes the config into the ConfigMap it mounts — so no
+checksum annotation is needed. The health_check extension stays: the operator
+derives the container probes from it.
+*/}}
+{{- define "observability.localCollectorConfig" -}}
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+    timeout: 1s
+    send_batch_size: 1024
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+  # The container logs Fluent Bit ships here (fluent-bit.yaml): one line per
+  # batch with its record count, in this collector's own log.
+  debug:
+    verbosity: basic
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/tempo]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]
+{{- end }}
+{{- define "observability.adotCollectorConfig" -}}
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+  resource:
+    attributes:
+      - key: deployment.environment
+        value: {{ .Values.aws.environment | quote }}
+        action: upsert
+  batch:
+    timeout: 5s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+
+exporters:
+  awsxray:
+    region: {{ .Values.aws.region }}
+    index_all_attributes: true
+  awsemf:
+    namespace: Fangorn/{{ .Values.aws.environment }}
+    region: {{ .Values.aws.region }}
+    log_group_name: /fangorn/{{ .Values.aws.environment }}/metrics
+    dimension_rollup_option: NoDimensionRollup
+    metric_declarations:
+      - dimensions: [["service", "method", "status"]]
+        metric_name_selectors:
+          - "fangorn_http_requests_total"
+          - "fangorn_http_request_duration_seconds"
+      - dimensions: [["service", "server", "tool", "status"]]
+        metric_name_selectors:
+          - "fangorn_mcp_tool_calls_total"
+          - "fangorn_mcp_tool_call_duration_seconds"
+      - dimensions: [["mode", "model", "status"]]
+        metric_name_selectors:
+          - "fangorn_executions_total"
+          - "fangorn_execution_duration_seconds"
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [awsxray]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [awsemf]
+{{- end }}
+{{- $adot := or (eq .Values.track "aws") .Values.adotCollector.enabled }}
+{{- if or $adot .Values.otelCollector.enabled }}
+{{- if not (.Capabilities.APIVersions.Has "opentelemetry.io/v1beta1") }}
+{{- fail "the collector is an opentelemetry.io/v1beta1 OpenTelemetryCollector, and this cluster does not serve that API: install the OpenTelemetry Operator first (install-operators.sh). helm template needs --api-versions opentelemetry.io/v1beta1." }}
+{{- end }}
+{{- $collector := ternary .Values.adotCollector .Values.otelCollector $adot }}
+apiVersion: opentelemetry.io/v1beta1
+kind: OpenTelemetryCollector
+metadata:
+  name: otel
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: otel-collector
+spec:
+  mode: deployment
+  replicas: 1
+  upgradeStrategy: none
+  image: {{ include "observability.thirdPartyImage" (dict "root" . "registry" ($collector.image.registry | default "") "image" $collector.image.repository "tag" $collector.image.tag) }}
+  imagePullPolicy: {{ $collector.image.pullPolicy }}
+  {{- if $adot }}
+  serviceAccount: {{ .Values.serviceAccount.name }}
+  {{- end }}
+  {{- /* Pod settings (global.*), on the CR's own fields. */}}
+  {{- with .Values.global.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- /* ADOT (aws) takes the pull secrets only: its image is FROM scratch, with
+       no shell for a credential helper, and a site's AWS env or config would
+       replace its Pod Identity role. */}}
+  {{- if not $adot }}
+  {{- with include "observability.extraEnv" . }}
+  env:
+    {{- . | nindent 4 }}
+  {{- end }}
+  {{- with include "observability.extraVolumes" . }}
+  volumes:
+    {{- . | nindent 4 }}
+  {{- end }}
+  {{- with include "observability.extraVolumeMounts" . }}
+  volumeMounts:
+    {{- . | nindent 4 }}
+  {{- end }}
+  {{- end }}
+  resources:
+    {{- toYaml $collector.resources | nindent 4 }}
+  config:
+    {{- if $adot }}
+    {{- include "observability.adotCollectorConfig" . | nindent 4 }}
+    {{- else }}
+    {{- include "observability.localCollectorConfig" . | nindent 4 }}
+    {{- end }}
+{{- end }}

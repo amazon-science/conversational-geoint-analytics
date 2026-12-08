@@ -1,0 +1,174 @@
+# Observability Stack Values
+# OTEL Collector + Tempo + Grafana for distributed tracing
+# Deploys to fangorn-observability namespace
+
+global:
+  imageRegistry: ""
+  # Passed through to every pod this chart renders. See "Pod settings for every
+  # workload" in docs/deployment/configuration-reference.md.
+  imagePullSecrets: []
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+
+# =============================================================================
+# Deployment track: "local" (OTEL+Tempo+Grafana+FluentBit) or "aws" (ADOT+FluentBit)
+# =============================================================================
+track: local  # "local" or "aws"
+
+# AWS-specific configuration (only used when track: aws)
+aws:
+  region: ""
+  environment: ""  # e.g., integ, prod
+
+# =============================================================================
+# OpenTelemetry Collector — the OpenTelemetryCollector CR `otel` (the operator
+# names its Deployment and Service otel-collector). These are its image and
+# resources on track local; adotCollector below holds them on track aws.
+# Needs the OpenTelemetry Operator (install-operators.sh).
+# =============================================================================
+otelCollector:
+  enabled: true
+  image:
+    repository: otel/opentelemetry-collector
+    tag: "0.166.0"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+
+# =============================================================================
+# Tempo (Trace Storage)
+# =============================================================================
+tempo:
+  enabled: true
+  image:
+    repository: grafana/tempo
+    tag: "3.1.1-fangorn.5e48580e5c8f"
+    pullPolicy: IfNotPresent
+  persistence:
+    size: 5Gi
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "1Gi"
+      cpu: "500m"
+
+# =============================================================================
+# Grafana (Visualization) — the Grafana CR `grafana` and its GrafanaDatasource
+# CRs. Needs the Grafana Operator (install-operators.sh), which runs it as
+# grafana-deployment / grafana-service and generates the admin login into the
+# Secret grafana-admin-credentials.
+# =============================================================================
+grafana:
+  enabled: true
+  image:
+    repository: grafana/grafana
+    tag: "13.3.2-fangorn.a355f387c322"
+    pullPolicy: IfNotPresent
+  extAuth:
+    enabled: false
+  # How often the operator re-applies each GrafanaDatasource. Grafana keeps no
+  # state (no PVC), so this is also the longest a restarted Grafana runs with no
+  # datasources. The operator's own default is 10m.
+  datasourceResyncPeriod: 1m
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+
+# =============================================================================
+# Service Account (bound to a Pod Identity role on AWS)
+# =============================================================================
+serviceAccount:
+  create: false
+  name: fangorn-observability
+  annotations: {}
+
+# =============================================================================
+# ADOT Collector — the same `otel` CR on track aws: the ADOT image, the
+# fangorn-observability ServiceAccount, and the X-Ray / CloudWatch EMF config.
+# =============================================================================
+adotCollector:
+  enabled: false  # Auto-enabled when track: aws
+  image:
+    registry: public.ecr.aws
+    repository: aws-observability/aws-otel-collector
+    tag: "v0.51.0"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "768Mi"
+      cpu: "500m"
+
+# =============================================================================
+# Fluent Bit (log shipping) — the FluentBit CR and its Cluster* pipeline CRs
+# (templates/fluent-bit.yaml). Needs the Fluent Operator (install-operators.sh).
+# Ships fangorn-* container logs to CloudWatch Logs on track aws and to the
+# otel-collector on track local. The image tag is a copy of
+# FLUENT_OPERATOR_FLUENT_BIT_IMAGE_VERSION (operator-versions.env), kept in step
+# by scripts/sync-derived-versions.py (--check gates CI), for a direct `helm
+# install` from a bundle; helm-deploy-observability.sh also sets it from that
+# pin, and the ECR mirror's repository on AWS.
+# =============================================================================
+fluentBit:
+  enabled: true  # Always on with track: aws
+  image:
+    registry: ghcr.io
+    repository: fluent/fluent-operator/fluent-bit
+    tag: "5.1.5"
+    pullPolicy: IfNotPresent
+  # The node's container runtime, which decides the log line format: containerd
+  # (EKS) writes CRI lines; docker (a k3s started with --docker) writes
+  # json-file logs, kept under its own root, which containerLogRealPath names
+  # (<DockerRootDir>/containers). helm-deploy-observability.sh reads both off
+  # the local cluster.
+  containerRuntime: containerd
+  containerLogRealPath: ""
+  # Whether Fluent Bit may use inotify: the operator's fluent-bit-watcher to
+  # hot-reload the config, and the tail input to follow files. Each takes one
+  # inotify instance charged to root, which every container shim on the node
+  # also holds one of — a desktop k3s with ~100 containers exhausts the kernel's
+  # default fs.inotify.max_user_instances (128) and Fluent Bit cannot start.
+  # false polls both instead (the config each second, files on stat).
+  # helm-deploy-observability.sh sets it false locally; EKS nodes raise the limit.
+  inotify: true
+  resources:
+    requests:
+      memory: "50Mi"
+      cpu: "50m"
+    limits:
+      memory: "128Mi"
+      cpu: "200m"
+
+# =============================================================================
+# Canary health checks
+# =============================================================================
+canary:
+  enabled: false
+  schedule: "*/5 * * * *"
+  image:
+    repository: ""  # Set to platform Python image
+    tag: ""  # Set by CI (uses platform image tag)
+  metricsBackend: cloudwatch  # or "pushgateway"
+  baseUrl: "http://localhost:3000"
+  hostAliases: []  # Override DNS for in-cluster gateway access (e.g., [{ip: "ClusterIP", hostnames: ["domain"]}])
+  cognito: {}  # AWS track: {domain: "https://...", clientId: "...", secretName: "fangorn-cognito-credentials"}
+
+# =============================================================================
+# Service exposure
+# =============================================================================
+service:
+  type: ClusterIP

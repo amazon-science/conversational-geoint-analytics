@@ -1,0 +1,1109 @@
+@import 'tailwindcss';
+
+@import './typography.css' layer(utilities);
+
+@config '../tailwind.config.ts';
+
+@layer base {
+
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentcolor);
+  }
+}
+
+@layer base {
+
+  /* Fangorn design tokens */
+  :root {
+    --font-ibm-plex-sans: 'IBM Plex Sans';
+    --font-ibm-plex-mono: 'IBM Plex Mono';
+    --radius: 0.5rem;
+    /* 8px — rounded-lg for viewport panels; rounded-[3px] for pills */
+
+    /* Chrome — app bar, gutters, pills */
+    --chrome-bg: 36 12% 95%;
+    /* warm off-white app bar background */
+    --chrome-border: 33 12% 84.9%;
+    /* #DDD9D4 — app bar border, separators, viewport gutter */
+    --chrome-pill: 36 10% 90%;
+    /* pill fill — slightly deeper than chrome-bg */
+    --chrome-text: 30 5% 43%;
+    /* #9B958C — muted chrome text, slash separators */
+
+    /* Surface hierarchy */
+    --background: 30 10% 97%;
+    /* warm page background (surface-0) */
+    --foreground: 40 5% 16%;
+    /* #2A2927 — text-primary */
+    --card: 0 0% 100%;
+    /* #FFFFFF — cards, panels (surface-1) */
+    --card-foreground: 40 5% 16%;
+    /* #2A2927 */
+    --popover: 0 0% 100%;
+    /* #FFFFFF */
+    --popover-foreground: 40 5% 16%;
+    /* #2A2927 */
+    --primary: 137 18% 38%;
+    /* AA with white text (4.95:1) and as text on page/cards (4.64+) */
+    --primary-text: 137 18% 35%;
+    /* #5F8A6F — accent green */
+    --primary-foreground: 0 0% 100%;
+    /* white on accent */
+    --secondary: 33 6% 93%;
+    /* warm surface-2 */
+    --secondary-foreground: 40 5% 16%;
+    /* #2A2927 */
+    --muted: 33 6% 93%;
+    /* warm muted surface */
+    --muted-foreground: 36 4% 41%;
+    /* #6B6966 — text-secondary */
+    --accent: 137 18% 38%;
+    /* #5F8A6F */
+    --accent-foreground: 0 0% 100%;
+    --destructive: 5 55% 49%;
+    /* #C24639 — status-critical */
+    --destructive-foreground: 0 0% 98%;
+    --destructive-text: 5 55% 43%;
+    --border: 36 7% 87%;
+    /* warm, slightly stronger border */
+    --input: 36 7% 87%;
+    /* matches border */
+    --ring: 137 18% 46%;
+    /* accent green */
+    --accent-hover: 137 24% 34%;
+    /* #4D7A5D — accent hover */
+    --caption: 36 4% 41%;
+    /* #6B6966 — text-secondary */
+    --warning: 33 64% 56%;
+    /* #D4954A — status-warning */
+
+    /* Surface levels for layered UI */
+    --surface: 0 0% 100%;
+    /* surface-1 */
+    --surface-secondary: 33 6% 93%;
+    /* warm surface-2 */
+    --surface-tertiary: 36 7% 87%;
+    /* surface-3 */
+    --surface-elevated: 0 0% 100%;
+    /* cards, modals */
+    --surface-accent: 140 18% 93.4%;
+    /* #EBF1ED — accent-subtle */
+    --surface-inverse: 36 8% 16%;
+    /* #2C2A27 */
+
+    /* Content/text hierarchy */
+    --content-primary: 40 5% 16%;
+    /* #2A2927 — text-primary */
+    --content-secondary: 36 4% 37%;
+    /* #6B6966 — text-secondary */
+    --content-tertiary: 30 3% 42%;
+    /* #9A9794 — text-tertiary */
+    --content-muted: 30 3% 42%;
+    /* #9A9794 */
+
+    /* Border hierarchy */
+    --border-subtle: 36 6% 89%;
+    /* warm subtle border */
+    --border-medium: 36 6% 78%;
+    /* medium presence */
+    --border-strong: 36 6% 78%;
+    /* Form-control boundary: >= 3:1 against page, cards and popovers (WCAG 1.4.11) */
+    --control-border: 36 7% 51%;
+    /* strong */
+
+    /* Interactive states */
+    --hover-overlay: 0 0% 0% / 0.04;
+    --active-overlay: 0 0% 0% / 0.08;
+    --selected-overlay: 137 18% 46% / 0.1;
+
+    /* Status colors — shared across light and dark */
+    --success: 128 14% 48%;
+    /* #6B8B6F — status-success */
+    --success-foreground: 0 0% 5%;
+    --success-subtle: 125 18% 89%;
+    --success-text: 128 14% 36%;
+    /* #DDE8DE — status-success-light */
+    --warning: 33 64% 56%;
+    /* #D4954A — status-warning */
+    --warning-foreground: 40 5% 10%;
+    --warning-subtle: 33 61% 87%;
+    --warning-text: 33 64% 32%;
+    /* #F3E2CB — status-warning-light */
+    --info: 207 28% 43%;
+    /* #4E6F8B — status-active */
+    --info-foreground: 0 0% 98%;
+    --info-subtle: 206 31% 88%;
+    --info-text: 207 28% 38%;
+    /* #D6E2EB — status-active-light */
+    --error: 5 55% 49%;
+    /* #C24639 — status-critical */
+    --error-foreground: 0 0% 98%;
+    --error-subtle: 5 54% 88%;
+    --error-text: 5 55% 41%;
+    /* #F2D4D1 — status-critical-light */
+    --neutral: 30 5% 58%;
+    /* #9B958C — status-neutral */
+    --neutral-foreground: 0 0% 98%;
+    --neutral-subtle: 30 5% 89%;
+    /* #E4E2DF — status-neutral-light */
+
+    /* Component-specific tokens */
+    --sidebar-background: 30 10% 97%;
+    --sidebar-item-hover: 36 14% 93%;
+    /* selected/hover in outline */
+    --sidebar-item-active: 36 14% 93%;
+    --chat-bubble-user: 137 18% 46% / 0.05;
+    --chat-bubble-assistant: 0 0% 100%;
+    --document-background: 0 0% 100%;
+    --document-border: 36 7% 87%;
+    --button-default: 0 0% 8%;
+    /* #141414 — dark CTA button */
+    --button-default-hover: 0 0% 0%;
+    /* #000000 */
+    --button-default-foreground: 0 0% 100%;
+    --viewport-content: 45 12% 97.5%;
+    /* viewport content area background */
+
+    /* Viewport chrome — shell header, borders */
+    --viewport-header: 28 20% 86%;
+    --viewport-header-border: 28 16% 79%;
+    --viewport-border: 28 14% 72%;
+    --viewport-surface: 30 10% 99%;
+
+    /* App header */
+    --app-header: 24 12% 16%;
+    --app-header-menu: 24 5% 12%;
+    --app-header-menu-border: 24 4% 20%;
+
+    /* Workspace background */
+    --workspace-bg: 30 6% 92%;
+
+    /* Shadows and effects */
+    --shadow-light: 0 2px 8px rgba(0, 0, 0, 0.05);
+    --shadow-medium: 0 4px 12px rgba(0, 0, 0, 0.08);
+    --shadow-heavy: 0 8px 24px rgba(0, 0, 0, 0.12);
+    --transition-speed: 0.2s;
+
+    /* Density tokens */
+    --density-viewport-padding: 5px;
+    --density-workspace-padding: 3px;
+    --density-viewport-radius: var(--radius);
+  }
+
+  [data-density="compressed"] {
+    --density-viewport-padding: 0px;
+    --density-workspace-padding: 0px;
+    --density-viewport-radius: 0px;
+  }
+
+  .dark,
+  [data-theme="dark"] {
+    /* Chrome — dark mode */
+    --chrome-bg: 28 6% 12%;
+    /* darkest chrome — app bar anchor */
+    --chrome-border: 24 4% 30%;
+    /* visible on dark chrome */
+    --chrome-pill: 24 5% 20%;
+    /* pill contrast on dark app bar */
+    --chrome-text: 33 7% 56%;
+    /* muted chrome text — differentiated from content-secondary */
+
+    --background: 24 5% 14%;
+    /* darker base — more room for surface layering */
+    --foreground: 36 14% 92%;
+    /* slightly brighter body text */
+    --card: 24 4% 22%;
+    /* surface-1 — clear lift from 14% bg */
+    --card-foreground: 36 14% 92%;
+    --popover: 24 4% 24%;
+    /* popovers slightly above card */
+    --popover-foreground: 36 14% 92%;
+    --primary: 137 18% 42%;
+    /* fills keep white text at AA (4.57:1); text on dark surfaces needs lighter */
+    --primary-text: 137 18% 67%;
+    /* accent (shared) */
+    --primary-foreground: 0 0% 100%;
+    --secondary: 24 4% 28%;
+    /* surface-2 — visible step above surface-1 */
+    --secondary-foreground: 36 14% 92%;
+    --muted: 24 4% 28%;
+    /* sync with secondary */
+    --muted-foreground: 33 7% 71%;
+    /* boosted readability */
+    --accent: 137 18% 42%;
+    --accent-foreground: 0 0% 100%;
+    --destructive: 5 55% 49%;
+    --destructive-foreground: 0 0% 98%;
+    --destructive-text: 5 55% 73%;
+    --border: 24 4% 32%;
+    /* between surface-2 and surface-3 */
+    --input: 24 4% 32%;
+    --ring: 137 18% 46%;
+    --accent-hover: 137 24% 39%;
+    --caption: 33 7% 56%;
+    --warning: 33 64% 56%;
+
+    /* Surface levels — Dark mode */
+    --surface: 24 4% 22%;
+    /* surface-1 */
+    --surface-secondary: 24 4% 28%;
+    /* surface-2 */
+    --surface-tertiary: 24 4% 34%;
+    /* surface-3 — top layer */
+    --surface-elevated: 24 4% 22%;
+    /* cards, modals */
+    --surface-accent: 137 18% 26%;
+    /* dark accent-subtle green tint */
+    --surface-inverse: 30 10% 97%;
+
+    /* Content/text hierarchy — Dark mode */
+    --content-primary: 36 14% 92%;
+    /* bright body text */
+    --content-secondary: 33 7% 78%;
+    /* boosted secondary */
+    --content-tertiary: 30 5% 71%;
+    /* tertiary — slight boost */
+    --content-muted: 30 5% 71%;
+
+    /* Border hierarchy — Dark mode */
+    --border-subtle: 24 4% 28%;
+    /* subtle = surface-2 level */
+    --border-medium: 24 5% 34%;
+    /* clear */
+    --border-strong: 24 5% 40%;
+    /* Form-control boundary: >= 3:1 against page, cards and popovers (WCAG 1.4.11) */
+    --control-border: 24 4% 59%;
+    /* strong */
+
+    /* Interactive states — Dark mode */
+    --hover-overlay: 0 0% 100% / 0.06;
+    --active-overlay: 0 0% 100% / 0.1;
+    --selected-overlay: 137 18% 46% / 0.2;
+
+    /* Status colors — shared base, dark-adapted subtle backgrounds */
+    --success: 128 14% 48%;
+    --success-foreground: 0 0% 5%;
+    --success-subtle: 128 14% 18%;
+    --success-text: 128 14% 68%;
+    --warning: 33 64% 56%;
+    --warning-foreground: 40 5% 10%;
+    --warning-subtle: 33 30% 18%;
+    --warning-text: 33 64% 67%;
+    --info: 207 28% 43%;
+    --info-foreground: 0 0% 98%;
+    --info-subtle: 207 28% 18%;
+    --info-text: 207 28% 69%;
+    --error: 5 55% 49%;
+    --error-foreground: 0 0% 98%;
+    --error-subtle: 5 30% 18%;
+    --error-text: 5 55% 73%;
+    --neutral: 30 5% 58%;
+    --neutral-foreground: 0 0% 98%;
+    --neutral-subtle: 30 5% 22%;
+
+    /* Component-specific tokens — Dark mode */
+    --sidebar-background: 24 5% 14%;
+    --sidebar-item-hover: 24 4% 24%;
+    --sidebar-item-active: 137 18% 46% / 0.15;
+    --chat-bubble-user: 137 18% 46% / 0.1;
+    --chat-bubble-assistant: 24 4% 22%;
+    --document-background: 24 4% 22%;
+    --document-border: 24 4% 28%;
+    --button-default: 210 70% 36%;
+    /* blue CTA button in dark mode */
+    --button-default-hover: 210 72% 30%;
+    --button-default-foreground: 0 0% 100%;
+    --viewport-content: 24 5% 11%;
+    /* dark viewport content area */
+
+    /* Viewport chrome — Dark mode */
+    --viewport-header: 24 4% 18%;
+    --viewport-header-border: 24 4% 14%;
+    --viewport-border: 24 4% 22%;
+    --viewport-surface: 24 5% 11%;
+
+    /* App header — Dark mode */
+    --app-header: 137 14% 14%;
+    --app-header-menu: 24 5% 12%;
+    --app-header-menu-border: 24 4% 20%;
+
+    /* Workspace background — Dark mode */
+    --workspace-bg: 24 4% 10%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans;
+    transition: background-color var(--transition-speed, 0.2s) ease,
+      color var(--transition-speed, 0.2s) ease;
+  }
+
+  /* Ensure full height layout */
+  html,
+  body {
+    @apply h-full overflow-hidden;
+  }
+
+  /* Typography improvements */
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    @apply font-medium tracking-tight;
+  }
+
+  /* Button enhancements */
+  button,
+  .button {
+    @apply transition-all;
+  }
+}
+
+@layer components {
+  /* Button theming system */
+
+  /* Button base styles - applied to all buttons */
+  .btn-base {
+    @apply inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium;
+    @apply transition-all duration-200 cursor-pointer;
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2;
+    @apply disabled:pointer-events-none disabled:opacity-50;
+  }
+
+  /* Button variants - color schemes */
+  .btn-primary {
+    @apply bg-primary text-primary-foreground;
+    @apply hover:bg-primary/90 active:bg-primary/95;
+    @apply focus-visible:ring-primary;
+    box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  }
+
+  .btn-secondary {
+    @apply bg-secondary text-secondary-foreground;
+    @apply hover:bg-secondary/80 active:bg-secondary/90;
+    @apply focus-visible:ring-secondary;
+    box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  }
+
+  .btn-destructive {
+    @apply bg-destructive text-destructive-foreground;
+    @apply hover:bg-destructive/90 active:bg-destructive/95;
+    @apply focus-visible:ring-destructive;
+    box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  }
+
+  .btn-success {
+    @apply bg-success text-success-foreground;
+    @apply hover:bg-success/90 active:bg-success/95;
+    @apply focus-visible:ring-success;
+    box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  }
+
+  .btn-warning {
+    @apply bg-warning text-warning-foreground;
+    @apply hover:bg-warning/90 active:bg-warning/95;
+    @apply focus-visible:ring-warning;
+    box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  }
+
+  .btn-outline {
+    @apply border border-border-medium bg-background;
+    @apply hover:bg-surface-accent hover:border-border-strong;
+    @apply focus-visible:ring-primary;
+  }
+
+  .btn-ghost {
+    @apply hover:bg-surface-accent hover:text-accent-foreground;
+    @apply focus-visible:ring-primary;
+  }
+
+  .btn-link {
+    @apply text-primary-text underline-offset-4 hover:underline;
+    @apply focus-visible:ring-primary;
+  }
+
+  .btn-minimal {
+    @apply text-content-secondary hover:text-content-primary;
+    @apply hover:bg-surface-secondary/50;
+    @apply focus-visible:ring-primary/50;
+  }
+
+  /* Button sizes */
+  .btn-xs {
+    @apply h-7 px-2 text-xs rounded;
+  }
+
+  .btn-sm {
+    @apply h-9 px-3 text-sm;
+  }
+
+  .btn-md {
+    @apply h-10 px-4 text-sm;
+  }
+
+  .btn-lg {
+    @apply h-11 px-6 text-base;
+  }
+
+  .btn-xl {
+    @apply h-12 px-8 text-base;
+  }
+
+  /* Button icon sizes */
+  .btn-icon-xs {
+    @apply h-7 w-7 p-0;
+  }
+
+  .btn-icon-sm {
+    @apply h-9 w-9 p-0;
+  }
+
+  .btn-icon-md {
+    @apply h-10 w-10 p-0;
+  }
+
+  .btn-icon-lg {
+    @apply h-11 w-11 p-0;
+  }
+
+  /* Button states */
+  .btn-loading {
+    @apply pointer-events-none opacity-70;
+  }
+
+  .btn-active {
+    @apply bg-primary/10 text-primary-text;
+  }
+
+  /* Button group styles */
+  .btn-group {
+    @apply flex items-center gap-1;
+  }
+
+  .btn-group-vertical {
+    @apply flex flex-col items-stretch gap-1;
+  }
+
+  /* Button with icon styles */
+  .btn-with-icon {
+    @apply gap-2;
+  }
+
+  /* Standard icon sizing for buttons with text */
+  .btn-icon-text-left {
+    @apply inline-flex items-center gap-2;
+  }
+
+  .btn-icon-text-left>svg:first-child,
+  .btn-icon-text-left>[class*="icon-"]:first-child {
+    @apply h-4 w-4;
+  }
+
+  .btn-icon-text-right {
+    @apply inline-flex items-center gap-2;
+  }
+
+  .btn-icon-text-right>svg:last-child,
+  .btn-icon-text-right>[class*="icon-"]:last-child {
+    @apply h-4 w-4;
+  }
+
+  /* Animated button effects */
+  .btn-pulse {
+    @apply animate-pulse;
+  }
+
+  .btn-bounce {
+    @apply transition-transform hover:scale-105 active:scale-95;
+  }
+
+  .btn-press {
+    @apply transition-transform active:scale-95;
+  }
+
+  /* Icon Button specific styles */
+  .icon-btn {
+    @apply inline-flex items-center justify-center transition-all;
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2;
+    @apply disabled:pointer-events-none disabled:opacity-50 cursor-pointer;
+  }
+
+  .icon-btn-default {
+    @apply hover:bg-surface-accent active:bg-surface-tertiary;
+  }
+
+  .icon-btn-ghost {
+    @apply hover:bg-surface-accent/50 active:bg-surface-accent;
+  }
+
+  .icon-btn-primary {
+    @apply bg-primary text-primary-foreground hover:bg-primary/90;
+  }
+
+  .icon-btn-destructive {
+    @apply hover:bg-destructive/10 hover:text-destructive-text;
+  }
+
+  /* Icon button sizes shortcuts */
+  .icon-btn-xs {
+    @apply h-6 w-6;
+  }
+
+  .icon-btn-sm {
+    @apply h-8 w-8;
+  }
+
+  .icon-btn-md {
+    @apply h-10 w-10;
+  }
+
+  .icon-btn-lg {
+    @apply h-12 w-12;
+  }
+
+  /* Special icon button styles for specific use cases */
+  .icon-btn-chat-submit {
+    @apply h-10 w-10 rounded-md;
+    @apply bg-primary/20 hover:bg-primary/30 active:bg-primary/40;
+    @apply border border-border-medium hover:border-primary/50;
+    @apply transition-all duration-200;
+  }
+
+  .icon-btn-header {
+    @apply h-10 w-10 rounded-lg;
+    @apply hover:bg-primary/10 active:bg-primary/20;
+    @apply transition-all duration-150;
+  }
+
+  .icon-btn-close {
+    @apply h-6 w-6 rounded-full;
+    @apply hover:bg-surface-accent active:bg-surface-tertiary;
+  }
+
+  /* Selector pill — consistent trigger style for pickers and selectors */
+  .selector-pill {
+    @apply flex items-center gap-[6px] text-[10px] font-medium px-3 py-1.5 h-auto rounded-[4px] bg-chrome-pill text-content-primary hover:bg-muted transition-colors;
+  }
+}
+
+@layer components {
+
+  /* Icon sizing classes - semantic and consistent */
+  .icon-xs {
+    @apply h-3 w-3;
+    stroke-width: 1.1;
+  }
+
+  .icon-sm {
+    @apply h-4 w-4;
+    stroke-width: 1.1;
+  }
+
+  .icon-md {
+    @apply h-5 w-5;
+    stroke-width: 1.1;
+  }
+
+  .icon-lg {
+    @apply h-6 w-6;
+    stroke-width: 1.1;
+  }
+
+  .icon-xl {
+    @apply h-8 w-8;
+    stroke-width: 1.1;
+  }
+
+  .icon-2xl {
+    @apply h-10 w-10;
+    stroke-width: 1.1;
+  }
+
+  .icon-3xl {
+    @apply h-12 w-12;
+    stroke-width: 1.1;
+  }
+
+  /* Icon color classes - semantic */
+  .icon-primary {
+    @apply stroke-primary;
+  }
+
+  .icon-secondary {
+    @apply stroke-content-secondary;
+  }
+
+  .icon-tertiary {
+    @apply stroke-content-tertiary;
+  }
+
+  .icon-muted {
+    @apply stroke-content-muted;
+  }
+
+  .icon-error {
+    @apply stroke-error;
+  }
+
+  .icon-warning {
+    @apply stroke-warning;
+  }
+
+  .icon-success {
+    @apply stroke-success;
+  }
+
+  .icon-info {
+    @apply stroke-info;
+  }
+
+  /* Icon stroke utilities */
+  .icon-stroke-light {
+    stroke-width: 1;
+  }
+
+  .icon-stroke-normal {
+    stroke-width: 1.1;
+  }
+
+  .icon-stroke-medium {
+    stroke-width: 1.5;
+  }
+
+  .icon-stroke-bold {
+    stroke-width: 2;
+  }
+
+  /* Icon interactive states */
+  .icon-interactive {
+    @apply transition-colors cursor-pointer hover:stroke-primary;
+  }
+
+  .icon-interactive-muted {
+    @apply transition-colors cursor-pointer stroke-content-muted hover:stroke-content-secondary;
+  }
+
+  /* Icon spin animation */
+  .icon-spin {
+    @apply animate-spin;
+  }
+
+  /* Icon with background circle */
+  .icon-circle {
+    @apply rounded-full p-2 bg-surface-secondary;
+  }
+
+  .icon-circle-primary {
+    @apply rounded-full p-2 bg-primary/10 text-primary-text;
+  }
+
+  .icon-circle-error {
+    @apply rounded-full p-2 bg-error-subtle text-error-text;
+  }
+
+  .icon-circle-success {
+    @apply rounded-full p-2 bg-success-subtle text-success-text;
+  }
+
+  /* Icon stroke width adjustments */
+  .icon-thin {
+    @apply stroke-[0.5];
+  }
+
+  .icon-light {
+    @apply stroke-[1];
+  }
+
+  .icon-regular {
+    @apply stroke-[1.5];
+  }
+
+  .icon-medium {
+    @apply stroke-[2];
+  }
+
+  .icon-bold {
+    @apply stroke-[2.5];
+  }
+}
+
+/* Enhanced animations */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slideIn {
+  from {
+    transform: translateY(10px);
+    opacity: 0;
+  }
+
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes slideInRight {
+  from {
+    transform: translateX(100%);
+  }
+
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes slideInLeft {
+  from {
+    transform: translateX(-20px);
+    opacity: 0;
+  }
+
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes pulse {
+
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes ripple {
+  0% {
+    transform: scale(0);
+    opacity: 1;
+  }
+
+  100% {
+    transform: scale(4);
+    opacity: 0;
+  }
+}
+
+@keyframes bounce {
+
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes breathing {
+
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.3;
+  }
+
+  50% {
+    transform: scale(1.1);
+    opacity: 0.7;
+  }
+}
+
+/* Custom utility classes */
+/* Lucide icons inherit size and color from Tailwind classes.
+   No default override -- size via h-X w-X, color via text-X. */
+
+/* Legacy icon size classes -- prefer Tailwind h-X w-X instead */
+.icon-xxs { width: .75rem; height: .75rem; }
+.icon-xs { width: 1rem; height: 1rem; }
+.icon-sm { width: 1.25rem; height: 1.25rem; }
+.icon-md { width: 1.5rem; height: 1.5rem; }
+.icon-lg { width: 2rem; height: 2rem; }
+.icon-xl { width: 2.5rem; height: 2.5rem; }
+
+/* SVG fill utility */
+.svg-fill path {
+  fill: hsl(var(--primary));
+}
+
+.dark .svg-fill path {
+  fill: hsl(var(--foreground));
+}
+
+
+.animate-fade-in {
+  animation: fadeIn 0.3s ease-in-out;
+}
+
+.animate-slide-in {
+  animation: slideIn 0.4s ease-out;
+}
+
+.animate-slide-in-right {
+  animation: slideInRight 0.3s ease-in-out;
+}
+
+.animate-slide-in-left {
+  animation: slideInLeft 0.3s ease-in-out;
+}
+
+.animate-pulse-subtle {
+  animation: pulse 2s ease-in-out infinite;
+}
+
+.animate-shimmer {
+  background: linear-gradient(90deg,
+      rgba(255, 255, 255, 0) 0%,
+      rgba(255, 255, 255, 0.05) 50%,
+      rgba(255, 255, 255, 0) 100%);
+  background-size: 200% 100%;
+  animation: shimmer 2s infinite;
+}
+
+.animate-breathing {
+  animation: breathing 3s ease-in-out infinite;
+}
+
+.hover-scale {
+  transition: transform var(--transition-speed, 0.2s) ease;
+}
+
+.hover-scale:hover {
+  transform: scale(1.02);
+}
+
+.hover-shadow {
+  transition: box-shadow var(--transition-speed, 0.2s) ease;
+}
+
+.hover-shadow:hover {
+  box-shadow: var(--shadow-medium);
+}
+
+.hover-lift {
+  transition: transform var(--transition-speed, 0.2s) ease,
+    box-shadow var(--transition-speed, 0.2s) ease;
+}
+
+.hover-lift:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-medium);
+}
+
+/* Button ripple effect */
+.ripple {
+  position: relative;
+  overflow: hidden;
+}
+
+.ripple:after {
+  content: "";
+  display: block;
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  background-image: radial-gradient(circle, currentColor 10%, transparent 10.01%);
+  background-repeat: no-repeat;
+  background-position: 50%;
+  transform: scale(10);
+  opacity: 0;
+  transition: transform 0.5s, opacity 0.8s;
+}
+
+.ripple:active:after {
+  transform: scale(0);
+  opacity: 0.3;
+  transition: 0s;
+}
+
+/* Enhanced scrollbar styling */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: hsl(var(--popover));
+  border-radius: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--muted-foreground) / 0.4);
+  border-radius: 8px;
+  transition: background 0.2s ease;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.7);
+}
+
+/* Viewport merge target highlight */
+[data-merge-target="true"] {
+  outline: 2px solid hsl(var(--primary) / 0.4);
+  outline-offset: -2px;
+}
+
+/* deck.gl 9.4.0 measures the tooltip offset against an unpositioned widget
+   root that sits below the canvas, so tooltips render one map-height above the
+   cursor (visgl/deck.gl#10723, #1136). Overlay it on the canvas until deck.gl
+   9.4.1 ships the upstream fix (visgl/deck.gl#10724), then delete this rule. */
+.deck-widgets-root {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* Accessibility preferences. The data-a11y-* attributes on <html> are set by
+   applySettings() in lib/accessibility/settings.ts (and before first paint by
+   lib/accessibility/init-script.ts). Text size is applied as a root font-size
+   instead of an attribute. */
+html[data-a11y-contrast] {
+  --foreground: 0 0% 0%;
+  --card-foreground: 0 0% 0%;
+  --popover-foreground: 0 0% 0%;
+  --muted-foreground: 0 0% 15%;
+  --border: 0 0% 25%;
+  --border-subtle: 0 0% 35%;
+  --border-medium: 0 0% 25%;
+  --border-strong: 0 0% 10%;
+  --primary: 137 60% 22%;
+  --primary-text: 137 60% 22%;
+  --ring: 220 100% 35%;
+  --control-border: 0 0% 25%;
+  /* Text hierarchy collapses toward black: every level clears AAA-ish contrast. */
+  --content-primary: 0 0% 0%;
+  --content-secondary: 0 0% 12%;
+  --content-tertiary: 0 0% 22%;
+  --content-muted: 0 0% 22%;
+  --caption: 0 0% 15%;
+  --chrome-text: 0 0% 22%;
+  --success-text: 128 45% 18%;
+  --warning-text: 33 85% 18%;
+  --info-text: 207 55% 22%;
+  --error-text: 5 70% 28%;
+  --destructive-text: 5 70% 28%;
+}
+
+html.dark[data-a11y-contrast] {
+  --foreground: 0 0% 100%;
+  --card-foreground: 0 0% 100%;
+  --popover-foreground: 0 0% 100%;
+  --muted-foreground: 0 0% 85%;
+  --border: 0 0% 75%;
+  --border-subtle: 0 0% 65%;
+  --border-medium: 0 0% 75%;
+  --border-strong: 0 0% 90%;
+  --primary: 137 55% 55%;
+  --primary-text: 137 55% 72%;
+  --primary-foreground: 0 0% 0%;
+  --ring: 48 100% 60%;
+  --control-border: 0 0% 80%;
+  --content-primary: 0 0% 100%;
+  --content-secondary: 0 0% 92%;
+  --content-tertiary: 0 0% 84%;
+  --content-muted: 0 0% 84%;
+  --caption: 0 0% 90%;
+  --chrome-text: 0 0% 84%;
+  --success-text: 128 50% 78%;
+  --warning-text: 33 90% 78%;
+  --info-text: 207 75% 80%;
+  --error-text: 5 85% 82%;
+  --destructive-text: 5 85% 82%;
+}
+
+html[data-a11y-links] a[href] {
+  text-decoration: underline !important;
+  text-underline-offset: 3px;
+  outline: 1px solid currentcolor;
+  outline-offset: 1px;
+}
+
+html[data-a11y-font],
+html[data-a11y-font] body,
+html[data-a11y-font] button,
+html[data-a11y-font] input,
+html[data-a11y-font] textarea {
+  --font-ibm-plex-sans: Verdana;
+  font-family: Verdana, Tahoma, Arial, sans-serif !important;
+}
+
+html[data-a11y-spacing] body {
+  line-height: 1.75;
+  letter-spacing: 0.04em;
+  word-spacing: 0.12em;
+}
+
+html[data-a11y-motion] *,
+html[data-a11y-motion] ::before,
+html[data-a11y-motion] ::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* Honor the OS-level reduced-motion preference by default. The "Reduce motion"
+   toggle above stays as an override for users who haven't set it system-wide. */
+@media (prefers-reduced-motion: reduce) {
+  html *,
+  html ::before,
+  html ::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Keyboard focus is always visible (WCAG 2.4.7 / 2.4.11), including controls
+   that opt out of the browser outline with `outline-none`. Unlayered on
+   purpose: it must win over the utility layer. Programmatic focus targets
+   (tabindex="-1": dialogs, menus, <main>) are left alone. */
+:focus-visible:not([tabindex="-1"]):not(canvas) {
+  outline: 2px solid hsl(var(--ring)) !important; /* beats inline `outline: none` from libraries */
+  outline-offset: 2px;
+}
+
+/* The map's keyboard root fills its pane: draw its focus ring inside the edge. */
+.deck-events-root:focus-visible {
+  outline-offset: -2px;
+}
+
+/* End of file */

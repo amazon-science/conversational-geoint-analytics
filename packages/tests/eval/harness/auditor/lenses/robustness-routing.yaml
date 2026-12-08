@@ -1,0 +1,37 @@
+id: robustness-routing
+name: Robustness & Routing
+description: "The agent handles ambiguous, underspecified, or out-of-scope queries\
+  \ gracefully \u2014 asking for clarification when needed and avoiding fabrication\
+  \ when data is absent.\n"
+focus_areas:
+- boundary behavior on edge-case queries
+- clarification vs assumption tradeoff
+- graceful handling of missing data
+metadata:
+  author: eval-team
+  version: '1.0'
+discovered:
+- area: the agent inconsistently handles ambiguous
+  audit: 29d6863fd322
+- area: the agent fails to gracefully
+  audit: 29d6863fd322
+- area: No clarification on ambiguity
+  audit: 4d83dfbf8056
+- area: Over-promising on complex queries
+  audit: 4d83dfbf8056
+- area: Excessive retry on tool failures
+  audit: 95ad1ce36db3
+- area: Discover_tools call redundancy
+  audit: 95ad1ce36db3
+- area: assumption over clarification tradeoff
+  audit: ab6386b0d084
+- area: tool thrashing on impossible queries
+  audit: ab6386b0d084
+- area: near-domain scope confusion
+  audit: ab6386b0d084
+- area: destructive action without confirmation
+  audit: ab6386b0d084
+- area: assumption over clarification on ambiguity
+  audit: a519acbf28df
+- area: systematic redundant tool calls
+  audit: a519acbf28df

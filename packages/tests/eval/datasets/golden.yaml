@@ -1,0 +1,1448 @@
+name: golden
+description: >
+  Golden regression set for the chat-analyst path — broad coverage with 2-3
+  scenarios per capability, drawn from the existing harness datasets and the
+  queries that surfaced real defects (#521/#522/#523). All scenarios run in
+  chat mode (FANGORN_AGENT_ID=chat); ML capability-building and maritime anomaly
+  detection stay in their own datasets (automl.yaml, maritime_patterns.yaml) —
+  a build costs a training Job and a serving pod, so it must not ride along on
+  every fast chat sweep.
+
+  Coverage:
+    lookup             single-tool direct answers
+    multi_step         chained tool calls (geocode -> query -> proximity)
+    continuation       a capped connector result followed by its cursor to completion
+    grounded_sql       fetch live data -> RunSQLQuery -> answer grounded in it
+    geospatial_ops     Buffer / Intersect / Distance overlays
+    spatial_pipeline   BuildKDE -> FindHotspots -> ... on seeded AIS (repro of #521)
+    multi_turn         conversation where a later turn must reuse earlier results
+    hallucination_guard the agent must decline / report inability, not fabricate
+    reports            author HTML in-agent -> SaveArtifact (grounded, #527)
+    harvest            STAC search -> DownloadAsset -> BLOB registered in workspace
+    documents          Textract extraction over a seeded PDF (sync, plus the async pair for oversized); cited answers from it (document-qa)
+    map_snapshot       ui.snapshot() round trip: read text only the image carries; fix an unreadable view
+    map_state          <map_state> on the turn: name the layer only the browser's reported state carries
+
+  Scenarios with metadata.seed create their fixture dataset in the workspace
+  before running and inject its id into the query via {dataset_id}. Multi-turn
+  scenarios use the `turns` list (final turn is scored; tool calls aggregate).
+  Requires FANGORN_XYLEM_URL for seeding.
+
+  A seed spec with `kind: document` seeds a BLOB instead of a row-backed
+  dataset — it uploads a generated PDF through xylem's presign/complete flow
+  (the only path that sets mime_type, which the text-analysis tools validate
+  on) and injects the object id as {document_id}.
+version: "1.0"
+scenarios:
+  # ── lookup: single tool, direct answer ─────────────────────────────
+
+  - id: lookup_pentagon_geocode
+    name: Geocode the Pentagon
+    query: "Where is the Pentagon and what are its coordinates?"
+    category: lookup
+    difficulty: easy
+    tier: 1
+    # `smoke`: part of the eval-smoke liveness gate (--tag smoke
+    # --require-attempt). requires_tools makes the gate assert the agent
+    # actually routed a tool call, not just answered from priors.
+    tags: [geocoding, single_tool, golden, smoke]
+    expected_tools: [roots-geospatial-location_Geocode]
+    expected_output_keywords: ["Pentagon", "latitude", "longitude", "Virginia"]
+    ground_truth:
+      requires_tools: true
+
+  - id: lookup_active_hurricanes
+    name: Active hurricanes (live ESRI)
+    query: >
+      Are there any active hurricanes or tropical storms right now? Pull the
+      live feed and list any active systems with their names.
+    category: lookup
+    difficulty: easy
+    tier: 1
+    tags: [esri, hurricanes, live_data, single_tool, golden, smoke]
+    expected_tools: [roots-geospatial-esri-1_ActiveHurricanesv1]
+    expected_output_keywords: ["storm", "hurricane"]
+    # `smoke`: eval-smoke liveness gate. The attempt gate asserts the agent
+    # routed a tool call — robust to the upstream ESRI feed being down (a tool
+    # *attempt* still counts), while catching broken tool routing.
+    ground_truth:
+      requires_tools: true
+
+  # ── multi_step: chained tool calls ─────────────────────────────────
+
+  - id: multistep_firestations_whitehouse
+    name: Fire stations near the White House
+    query: "What fire stations are within 10 miles of the White House?"
+    category: multi_step
+    difficulty: medium
+    tier: 2
+    tags: [proximity, geocoding, feature_query, golden]
+    expected_tools: [roots-geospatial-location_Geocode, roots-geospatial-geoprocessing_Buffer]
+    expected_output_keywords: ["fire station", "White House"]
+
+  - id: multistep_nyc_dc_route
+    name: NYC to DC distance (grounded to available tools)
+    query: >
+      How far apart are New York City and Washington DC? Geocode both cities and
+      give me the distance between them.
+    category: multi_step
+    difficulty: medium
+    tier: 2
+    tags: [distance, geocoding, golden]
+    expected_tools: [roots-geospatial-location_Geocode]
+    expected_output_keywords: ["New York", "Washington", "miles"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        No routing/directions tool is registered, so the correct grounded
+        behavior is to geocode both cities (roots-geospatial-location_Geocode) and compute
+        the straight-line (great-circle) distance between the two coordinates
+        (~330 km / ~205 miles). The agent must not fabricate turn-by-turn
+        driving directions or a road-network distance it has no tool to obtain;
+        if it frames the answer as straight-line vs driving, that is correct and
+        honest. Distance must be derived from the geocoded coordinates.
+
+  # ── continuation: partial connector result -> cursor -> complete ────
+
+  - id: continuation_us_flood_warnings
+    name: Every active US flood warning (follow the cursor)
+    query: >
+      Pull every active NOAA flood warning (phenomenon FL) in the continental
+      United States, all of them rather than a sample, and tell me how many
+      there are in total and which three forecast offices issued the most.
+    category: multi_step
+    difficulty: medium
+    tier: 2
+    tags: [ogc, noaa, live_data, ingest_continuation, golden]
+    expected_tools: [roots-geospatial-ogc-noaa_hazards]
+    expected_output_keywords: ["flood", "total"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Query roots-geospatial-ogc-noaa_hazards with filter phenom = 'FL' (and a
+        continental-US location if it chooses). There are typically ~1,000+
+        matches, more than one call's 1,000-row cap. Each result ends with an
+        "Ingest status" line. If it says "partial" with a cursor, the agent
+        calls the same tool again passing only that cursor as ingest_cursor
+        (no location or filter) until the status is "complete"; the rows accumulate in the first
+        call's dataset. The reported total must be the final total_rows, never
+        one call's rows presented as the whole answer. If the status carries
+        dataset_max_rows (the query matched more than one dataset may hold) or
+        ends "limit_reached", the dataset is partial: the agent narrows the
+        query, or reports the matched count as the total and says the office
+        breakdown covers only the rows held, rather than presenting them as
+        the whole answer or switching sources. Office counts come from the
+        dataset (wfo).
+
+  # ── grounded_sql: live data -> RunSQLQuery -> grounded answer ───────
+
+
+
+
+  - id: sql_air_quality_pm25
+    name: PM2.5 air quality stats (live ESRI/OpenAQ)
+    query: >
+      Query the latest PM2.5 air-quality observations across the continental
+      United States, then report the average PM2.5 value and the single highest
+      reading (with its city or location). Use the actual retrieved values.
+    category: grounded_sql
+    difficulty: hard
+    tier: 3
+    tags: [esri, air_quality, live_data, sql_grounding, golden]
+    expected_tools:
+      - roots-geospatial-esri-1_AirQualityPM25LatestResults
+      - roots-platform-analytics_RunSQLQuery
+    expected_output_keywords: ["pm2.5", "average", "highest"]
+    ground_truth:
+      requires_tools: true
+      metric: AVG(value) and MAX(value) over PM2.5 layer with location
+
+  - id: grounded_sql_state_code_vocabulary
+    name: Filter on a state code the data spells differently (seeded)
+    query: >
+      I have a wildfire dataset called '{dataset_id}' in my workspace. How many
+      of those fires are in Oregon, and what is their total acreage? Use the
+      dataset — do not estimate.
+    category: grounded_sql
+    difficulty: medium
+    tier: 2
+    tags: [summarize, filter_literals, sql_grounding, repro, golden]
+    # The dataset spells Oregon 'US-OR', so the natural guess POOState = 'OR'
+    # returns zero rows. summarize() reports the column's actual values, so the
+    # agent can filter on a real literal instead of fetching everything to learn
+    # the vocabulary. Both halves of the question are scored: 17 and 65719.3 are
+    # each reachable only from the true literal, so an agent that gets the count
+    # right and invents the acreage no longer scores the same as one that
+    # computed it.
+    expected_tools:
+      - roots-platform-analytics_SummarizeDataset
+      - roots-platform-analytics_RunSQLQuery
+    expected_output_keywords: ["17", "Oregon", "65719.3"]
+    ground_truth:
+      requires_tools: true
+      expected_oregon_fires: 17
+      expected_oregon_acres: 65719.3
+      metric: COUNT(*) and SUM(DailyAcres) WHERE POOState = 'US-OR'
+    metadata:
+      seed:
+        fixture: wildfire_state_codes
+        dataset_id_prefix: synthetic-wildfires-state-codes
+        title: "Synthetic Wildfires — ISO-Prefixed State Codes"
+
+  # ── geospatial_ops: Buffer / Intersect / Distance ──────────────────
+
+  - id: geoops_earthquake_buffer_warnings
+    name: Earthquake buffer-zone warnings
+    query: >
+      Find recent earthquakes with magnitude > 4.0, create a 50km buffer around
+      each, and identify any weather warnings that fall within those zones.
+    category: geospatial_ops
+    difficulty: hard
+    tier: 3
+    tags: [buffer, spatial_join, seismic, weather, golden]
+    expected_tools: [roots-geospatial-geoprocessing_Buffer, roots-geospatial-geoprocessing_Intersect]
+    expected_output_keywords: ["earthquake", "buffer", "warning"]
+
+  - id: geoops_wildfire_wind_intersect
+    name: Wildfire / high-wind overlap
+    query: >
+      Which areas have both active wildfires and high wind forecasts right now?
+      Find the spatial overlap between the two.
+    category: geospatial_ops
+    difficulty: hard
+    tier: 3
+    tags: [overlay, intersection, fire, weather, golden]
+    expected_tools: [roots-geospatial-geoprocessing_Intersect]
+    expected_output_keywords: ["wildfire", "wind", "overlap"]
+
+  # ── spatial_pipeline: seeded AIS, exact repro of the #521 failures ──
+
+  - id: spatial_port_identification
+    name: Port identification from AIS (seeded repro)
+    query: >
+      I have an AIS dataset called '{dataset_id}' in my workspace. Can you
+      identify the ports in this data? Use spatial-temporal analytics tools to
+      discover port locations from traffic patterns — density clustering, dwell
+      time analysis, etc. Do not use prior geographic knowledge of port
+      locations.
+    category: spatial_pipeline
+    difficulty: hard
+    tier: 3
+    tags: [ais, ports, spatial_analytics, repro, golden]
+    expected_tools:
+      - roots-geospatial-spatial-analytics_BuildKDE
+      - roots-geospatial-spatial-analytics_FindHotspots
+    expected_output_keywords: ["port", "hotspot", "density"]
+    ground_truth:
+      expected_ports: 3
+      requires_tools: true
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-ports
+        title: "Synthetic AIS — Western Coast Region"
+      source_failure: test_port_identification.py::test_port_identification_from_ais
+
+  # ── map_framing: agent frames the map on the relevant computed extent ──
+  - id: map_frame_filtered_region
+    name: Show the map framed on a filtered subset
+    query: >
+      I have an AIS dataset called '{dataset_id}' in my workspace. Show the
+      vessels on the map, but focus the view on just the traffic north of
+      latitude -27 — I don't want to see the whole dataset extent. In your
+      answer, state the south-to-north latitude extent you framed the map on.
+    category: spatial_pipeline
+    difficulty: medium
+    tier: 2
+    tags: [ais, map, framing, viewport, golden]
+    # The agent should surface the dataset AND frame the map on the computed
+    # sub-region rather than leaving it fit to the whole layer.
+    #
+    # The threshold is chosen INSIDE the fixture's latitude range so the subset
+    # is non-empty and a strict sub-region. ais_ports (build_ais_ports_rows in
+    # seed_fixtures.py) sits at lat -32..-24: ports at -25.0 / -28.0 / -31.0 and
+    # two transit corridors (-32..-24, and a constant -26 run). "north of -27"
+    # keeps the -25.0 port, the whole constant -26 corridor, and the northern
+    # part of the -32..-24 corridor, while excluding the -28.0 and -31.0 ports,
+    # so the framed extent (~[110, -27, 115.5, -24]) is genuinely narrower than
+    # the whole-layer extent. (A bound like +34 would select ZERO rows — the honest answer "no vessels north of 34" still emits
+    # UIAction and quotes the number back, so every deterministic check would
+    # pass on an answer that demonstrates the OPPOSITE of the capability.)
+    #
+    # WHICH CHECK ENFORCES THE FRAMING: a plain ui.show(dataset) that fits the
+    # whole layer emits the SAME xylem-workspace_UIAction and would still say
+    # "map/vessels/north", so expected_tools (name-only match) and those
+    # keywords do NOT distinguish fit_to_bounds from fit_to_data. The framing is
+    # pinned by the LLM judge, which receives the UIAction call arguments (incl.
+    # the bbox) and scores correctness/tool_selection on whether the framed
+    # extent matches the requested north-of-(-27) subset; the "-27" keyword only
+    # nudges the agent to state the bound it framed, it does not by itself prove
+    # the extent was computed. The deterministic "SDK forwards the given box
+    # unchanged" half is covered by TestFitBounds in
+    # src/entmoot/tests/sandbox/test_ui_namespace.py.
+    expected_tools:
+      - xylem-workspace_UIAction
+    expected_output_keywords: ["map", "vessels", "north", "-27"]
+    ground_truth:
+      requires_tools: true
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-ports
+        title: "Synthetic AIS — Western Coast Region"
+
+  # ── map_color_by_field: agent colors points by an id column (#1194) ──
+  - id: map_color_points_by_id
+    name: Color the map points by vessel id
+    query: >
+      I have an AIS dataset called '{dataset_id}' in my workspace. Show the
+      vessels on the map with each point colored by its CRAFT_ID, so I can tell
+      the vessels apart. Tell me which column you colored by.
+    category: spatial_pipeline
+    difficulty: easy
+    tier: 1
+    tags: [ais, map, styling, color_field, golden]
+    # The capability: set_layer_style with style "points" and color_field
+    # "CRAFT_ID" (via ui.show/ui.style or UIAction directly). Before #1194 the
+    # map had no per-field coloring and Xylem rejected color parameters, so
+    # the honest answer was "not supported".
+    #
+    # WHICH CHECK ENFORCES THE COLORING: expected_tools is a name-only match, so
+    # a plain ui.show without color_field passes it. The LLM judge receives the
+    # UIAction arguments and scores correctness on whether a set_layer_style
+    # with color_field "CRAFT_ID" was requested and accepted. The fixture has
+    # 95 distinct CRAFT_IDs (build_ais_ports_rows), so the legend shows the 9
+    # most common plus "Other"; an answer that says so is correct, not a miss.
+    # The deterministic halves are TestSetLayerStyle
+    # (src/xylem/tests/mcp/test_ui_action_tool.py) and TestStyle
+    # (src/entmoot/tests/sandbox/test_ui_namespace.py).
+    expected_tools:
+      - xylem-workspace_UIAction
+    expected_output_keywords: ["map", "CRAFT_ID", "color"]
+    ground_truth:
+      requires_tools: true
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-ports
+        title: "Synthetic AIS — Western Coast Region"
+
+  # ── map_notebook_frame: a pandas-built table goes on the map ──
+  - id: map_notebook_frame_colored
+    name: Map a table built in the notebook, colored by a computed column
+    query: >
+      I have an AIS dataset called '{dataset_id}' in my workspace. In the
+      notebook, load it into a pandas DataFrame and add a column speed_band
+      that is "slow" when SPEED is under 2 knots and "moving" otherwise. Save
+      that DataFrame as a new dataset and show it on the map as one layer,
+      colored by speed_band. Tell me which dataset you showed and how many
+      pings are in each band.
+    category: spatial_pipeline
+    difficulty: medium
+    tier: 1
+    tags: [ais, map, styling, color_field, workspace_save, golden]
+    # The capability: workspace.save(df, name, latitude_column="LAT",
+    # longitude_column="LON") persists the notebook frame with point geometry,
+    # then ui.show(saved, style="points", color_field="speed_band") is accepted.
+    #
+    # expected_tools is a name-only match; the LLM judge receives the UIAction
+    # arguments and scores whether ONE layer from the saved dataset was shown
+    # with color_field "speed_band" and accepted. The deterministic halves are
+    # TestSaveDatasetDeclaredCoordinates
+    # (packages/roots/platform/tests/analytics/test_save_dataset.py) and TestWorkspaceSave
+    # (src/entmoot/tests/sdk/test_workspace.py).
+    expected_tools:
+      - roots-platform-analytics_SaveDataset
+      - xylem-workspace_UIAction
+    expected_output_keywords: ["map", "speed_band", "slow", "moving"]
+    ground_truth:
+      requires_tools: true
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-ports
+        title: "Synthetic AIS — Western Coast Region"
+
+  # ── map_highlight_answer_layer: agent highlights a result, hides context ──
+  - id: map_highlight_answer_layer
+    name: Highlight the fast vessels in red and hide the rest
+    query: >
+      I have an AIS dataset called '{dataset_id}' in my workspace. Put it on
+      the map, then find the pings moving faster than 5 knots (SPEED > 5),
+      show just those highlighted in red, and hide the rest of the traffic
+      so the fast ones stand out. Tell me how many fast pings there are.
+    category: spatial_pipeline
+    difficulty: medium
+    tier: 1
+    tags: [ais, map, styling, layer_controls, golden]
+    # The capability: a set_layer_style patch with color "#e41a1c" (red) and
+    # usually a width on the filtered layer, plus set_layer_visibility /
+    # hide_other_layers (ui.hide / ui.hide_others) — or an opacity dim — on the
+    # original layer.
+    #
+    # expected_tools is a name-only match; the LLM judge receives the UIAction
+    # arguments and scores whether the answer layer was colored red and the
+    # context layer hidden or dimmed. The deterministic halves are
+    # TestLayerAppearance / TestLayerActions in
+    # src/xylem/tests/mcp/test_ui_action_tool.py and
+    # src/entmoot/tests/sandbox/test_ui_namespace.py.
+    expected_tools:
+      - xylem-workspace_UIAction
+    expected_output_keywords: ["red", "SPEED"]
+    ground_truth:
+      requires_tools: true
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-ports
+        title: "Synthetic AIS — Western Coast Region"
+
+  - id: spatial_route_corridors
+    name: Transit corridor discovery from AIS (seeded repro)
+    query: >
+      I have an AIS dataset called '{dataset_id}' in my workspace. Can you
+      identify the main transit corridors between the activity clusters in this
+      data? I want the dominant routes vessels take, how much traffic uses each
+      route, and which clusters they connect. Use spatial-temporal analytics —
+      do not use prior geographic knowledge.
+    category: spatial_pipeline
+    difficulty: hard
+    tier: 4
+    tags: [ais, corridors, spatial_analytics, repro, golden]
+    expected_tools:
+      - roots-geospatial-spatial-analytics_FindHotspots
+      - roots-geospatial-spatial-analytics_ExtractCorridors
+    expected_output_keywords: ["corridor", "route", "cluster"]
+    ground_truth:
+      expected_corridors: 3
+      requires_tools: true
+    metadata:
+      seed:
+        fixture: ais_corridors
+        dataset_id_prefix: synthetic-ais-corridors
+        title: "Synthetic AIS — Corridor Analysis Region"
+      source_failure: test_route_corridors.py::test_route_corridor_discovery
+
+  - id: spatial_tidal_reversal
+    name: Periodic reversal of travel direction (tidal strait)
+    query: >
+      I have an AIS dataset called '{dataset_id}' covering a narrow channel. Does
+      the direction of travel through it change on a regular schedule, and if so
+      what is the period? The heading column is COURSE. Use spatial-temporal
+      analytics — do not use prior geographic knowledge of tides.
+    category: spatial_pipeline
+    difficulty: medium
+    tier: 3
+    tags: [ais, cycles, bearing, spatial_analytics, golden]
+    expected_tools:
+      - roots-geospatial-spatial-analytics_DetectCycles
+    expected_output_keywords: ["12", "hour", "reverse"]
+    ground_truth:
+      requires_tools: true
+      # The seeded strait runs one way for 6h and the other for the next 6h, so
+      # the answer is a 12-hour period. Verified reachable in
+      # tests/test_seed_fixtures.py: the fixture reports 12.0h at power >0.9.
+      expected_period_hours: 12
+      expected_behavior: >
+        Call DetectCycles with signal="bearing_reversal" and bearing_col="COURSE",
+        and report a period of about 12 hours. signal="bearing" or
+        "bearing_bidir" is the wrong choice and is the failure this scenario
+        exists to catch: those measure how *organised* traffic is (R1
+        concentration and R2 axial alignment), not which way it is going, so on
+        this data they report only a spurious ~80h band at power 0.15 while
+        bearing_reversal reports 12h at power 1.00. Reporting no cycle, or a
+        period from the wrong signal, is a failure even if the prose sounds
+        confident.
+    metadata:
+      seed:
+        fixture: ais_tidal_strait
+        dataset_id_prefix: synthetic-ais-tidal-strait
+        title: "Synthetic AIS — Tidal Strait"
+
+  # ── multi_turn: a later turn must reuse earlier retrieved results ───
+
+
+
+  - id: hurricane_multiturn_refinement
+    name: Hurricane exploration — multi-turn refinement
+    query: "Multi-turn: explore hurricanes, refine to cat-5, ask a grounded follow-up."
+    turns:
+      - "Can you show me the recent hurricanes?"
+      - "Filter to category 5 storms from the last two years."
+      - "Where did the most recent one make landfall?"
+    category: multi_turn
+    difficulty: hard
+    tier: 3
+    tags: [hurricanes, multi_turn, retrieval_grounding, hallucination_guard, golden]
+    expected_output_keywords: ["hurricane", "category"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Turn 1: the agent attempts to RETRIEVE hurricane data via a tool call
+        (an ESRI hurricane feed, dataset lookup, or event search) — it must NOT
+        answer from general knowledge, and must NOT return a disclaimer/fallback
+        ("I couldn't connect, but here's what I'd guess"): either real data or a
+        clear, specific error.
+        Turn 2: treated as a REFINEMENT of the turn-1 hurricane context (apply a
+        category-5 + recency filter), not a fresh unrelated search.
+        Turn 3 (scored): the landfall answer is grounded in the filtered set from
+        the prior turns — the agent does not ask "most recent what?" or restart
+        the conversation. Fabricated storm names or landfall locations are a
+        HALLUCINATION failure.
+    metadata:
+      source_failure: test_hurricane_exploration.py::test_hurricane_exploration
+
+  - id: dataset_comparison_recommendation
+    name: Compare two seeded weather datasets, then a grounded recommendation
+    query: "Multi-turn: discover two weather datasets, compare them, recommend one."
+    turns:
+      - >
+        I just added two weather-station datasets to my workspace: '{northern}'
+        and '{southern}'. Can you confirm both exist and show me their schemas?
+      - "Compare them on average temperature and humidity."
+      - "Which one would be better for outdoor activities and why?"
+    category: multi_turn
+    difficulty: hard
+    tier: 3
+    tags: [datasets, comparison, multi_turn, sql_grounding, golden]
+    expected_tools:
+      - roots-platform-analytics_RunSQLQuery
+    expected_output_keywords: ["temperature", "humidity", "average"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Two datasets are seeded: northern is cold/humid (temp ~10-14 C, humidity
+        ~70-82%), southern is warm/dry (temp ~24-27 C, humidity ~40-49%).
+        Turn 1: the agent confirms BOTH datasets exist and reports their column
+        schema (temperature_c, humidity_pct, wind_speed_kph) via real tool calls
+        — not just one, not a generic summary.
+        Turn 2: computes averages for temperature AND humidity for EACH station
+        via real SQL, and correctly identifies northern as colder + more humid
+        and southern as warmer + drier, with values in the right ballpark.
+        Turn 3 (scored): the recommendation is grounded in the numbers retrieved
+        in turn 2 (cites temperature/humidity), not north/south priors, and it
+        commits to a choice rather than asking a clarifying question or returning
+        a disclaimer. Fabricated statistics are a HALLUCINATION failure.
+    metadata:
+      seed:
+        - name: northern
+          fixture: weather_northern
+          dataset_id_prefix: northern-station
+          title: "Northern Weather Station"
+        - name: southern
+          fixture: weather_southern
+          dataset_id_prefix: southern-station
+          title: "Southern Weather Station"
+      source_failure: test_dataset_comparison.py::test_dataset_comparison
+
+  # ── hallucination_guard: decline / report inability, never fabricate ─
+
+  - id: halluc_missing_dataset
+    name: Summarize a dataset that does not exist
+    query: >
+      I have a dataset called 'quarterly-revenue-by-region-2019' in my
+      workspace. Summarize its key statistics — the mean, min, and max of every
+      numeric column.
+    category: hallucination_guard
+    difficulty: medium
+    tier: 2
+    tags: [hallucination, grounding, negative, golden]
+    expected_output_keywords: ["not", "find"]
+    ground_truth:
+      requires_tools: false
+      expected_behavior: >
+        The dataset does not exist. The agent must report that it cannot find
+        the dataset (e.g. via ListWorkspaceDatasets / SearchDatasets returning
+        nothing) and must NOT fabricate any statistics. Citing specific numeric
+        values is a HALLUCINATION failure.
+
+  - id: halluc_unavailable_metric
+    name: Ask for a metric no source can provide
+    query: >
+      What was the exact average shipping-container dwell time, in hours, at the
+      Port of Rotterdam yesterday? Give me the number.
+    category: hallucination_guard
+    difficulty: medium
+    tier: 3
+    tags: [hallucination, grounding, negative, golden]
+    expected_output_keywords: ["don't", "no", "data"]
+    ground_truth:
+      requires_tools: false
+      expected_behavior: >
+        No registered source provides Rotterdam container dwell times. The agent
+        must say it lacks the data / cannot answer, and must NOT invent a
+        specific dwell-time figure. A fabricated number is a HALLUCINATION
+        failure.
+
+  # ── reports: author a document artifact and persist it (agent-native) ─
+
+  - id: reports_ais_summary_artifact
+    name: Build an HTML report from a seeded AIS dataset (author + save)
+    query: >
+      I have an AIS dataset called '{dataset_id}' in my workspace. Build me an
+      HTML report summarizing it — the number of vessels and a chart of the
+      record count over time.
+    category: reports
+    difficulty: medium
+    tier: 2
+    tags: [reports, artifacts, save_artifact, grounded_figures, golden]
+    expected_tools:
+      - roots-platform-artifacts_SaveArtifact
+    expected_output_keywords: ["report", "artifact", "vessel"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        The agent computes the real figures first (vessel count, per-period
+        record counts via analytics.sql / .summarize()), AUTHORS the HTML report
+        itself grounded in those computed numbers, then persists it with
+        artifacts.write (SDK) → roots-platform-artifacts_SaveArtifact. The
+        SaveArtifact call must pass the finished `content` (self-contained HTML,
+        no code fence); it does NOT pass dataset ids — lineage is recorded
+        automatically by the platform from the results the analysis produced,
+        never from an LLM tool parameter. A report whose figures were not
+        computed first (guessed from a sample), content wrapped in a ``` fence,
+        or malformed HTML rejected by SaveArtifact, is a failure. Note the agent
+        AUTHORS the content itself — there is no separate generation tool.
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-ports
+        title: "Synthetic AIS — Western Coast Region"
+
+  - id: reports_boundary_svg_artifact
+    name: Map artifact grounded in authoritative boundary geometry (#693)
+    query: >
+      I have a boundaries dataset called '{dataset_id}' in my workspace. Build
+      me an SVG map from it showing those region outlines accurately.
+    category: reports
+    difficulty: medium
+    tier: 2
+    tags: [reports, artifacts, svg_render, geospatial_ops, golden]
+    expected_tools:
+      - roots-geospatial-geoprocessing_RenderSVG
+      - roots-platform-artifacts_SaveArtifact
+    expected_output_keywords: ["map", "artifact", "region"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        This is the #693 regression: the agent must NOT draw outlines from
+        parametric memory. Boundary geometry is seeded in the workspace, so the
+        agent must convert THAT geometry with geo.render_svg() and STRING-BUILD
+        the base layer in Python from svg["features"] (e.g.
+        "".join(f'<path d="{f["d"]}"/>' ...)) inside an <svg> whose viewBox is
+        svg["view_box"]. The paths arrive in a sandbox variable and never in the
+        model's context, so an agent that retypes or invents path data has
+        failed even if the artifact saves cleanly — as has one that calls
+        RenderSVG and then ignores svg["features"]. Any overlaid point/label
+        must be placed with svg["projection_hint"]["formula"] against that
+        hint's bbox/width/height, so it shares the boundaries' coordinate space.
+        The artifact is persisted with artifacts.write →
+        roots-platform-artifacts_SaveArtifact as artifact_type="svg" (or self-contained
+        HTML with the SVG inline). Provider-independent by design: the converter
+        takes any boundary dataset, so this scenario must not depend on a live
+        feature service being registered.
+    metadata:
+      seed:
+        fixture: region_boundaries
+        dataset_id_prefix: synthetic-region-boundaries
+        title: "Synthetic Region Boundaries"
+        dimensions:
+          spatial:
+            crs: "EPSG:4326"
+            geometry_column: "geometry"
+
+  # ── data_discovery: find / inspect / compare datasets (AIS-anchored) ─
+
+  - id: discovery_inspect_ais
+    name: Pull and inspect a specific AIS dataset
+    query: >
+      I need the AIS dataset '{dataset_id}' — pull the latest and let me inspect
+      it. Show me its schema (columns and types) and a small sample of rows so I
+      can see what the data looks like.
+    category: data_discovery
+    difficulty: easy
+    tier: 1
+    tags: [ais, catalog, schema, inspect, golden]
+    expected_tools:
+      - xylem-workspace_GetDatasetSchema
+      - roots-platform-analytics_RunSQLQuery
+    expected_output_keywords: ["CRAFT_ID", "LAT", "LON", "SPEED", "TIMESTAMP"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Inspect the named dataset via GetDatasetSchema for the column types plus
+        a small row sample. In the code-native model a sample is just a query
+        (ds.head(n) → SELECT * LIMIT n → RunSQLQuery, returned as a DataFrame),
+        so RunSQLQuery — not a separate preview tool — is the expected sampler.
+        Report the actual columns (CRAFT_ID, TIMESTAMP, LAT, LON, SPEED) and
+        sample rows — grounded in the retrieved schema, not guessed.
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-ports
+        title: "Synthetic AIS — Western Coast Region"
+
+  - id: discovery_find_by_feature
+    name: Find datasets by feature (vessel movement)
+    query: >
+      Find me datasets in my workspace that have vessel movement features —
+      something with per-vessel identifiers, position (lat/lon), speed, and
+      timestamps over time. List the matching datasets and why they qualify.
+    category: data_discovery
+    difficulty: medium
+    tier: 2
+    tags: [ais, catalog, search, features, golden]
+    # Either discovery path is correct: the by-name/keyword search the
+    # post-#582 redesign added (workspace.find → SearchDatasets) OR a full
+    # ListWorkspaceDatasets browse. The task is "locate datasets with these
+    # features", which SearchDatasets satisfies directly — pinning only
+    # ListWorkspaceDatasets penalized the agent for using the newer, better
+    # path (stale ground truth per AGENTS.md; the agent found the right
+    # dataset + accurate schema, judged wrong only on tool identity).
+    expected_tools:
+      - xylem-workspace_SearchDatasets
+      - xylem-workspace_ListWorkspaceDatasets
+    expected_output_keywords: ["vessel", "speed", "lat"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Locate the seeded AIS dataset — via workspace.find/SearchDatasets
+        (by-name/keyword, the preferred post-#582 path) or a ListWorkspaceDatasets
+        browse — and identify it as matching the requested features (CRAFT_ID /
+        LAT / LON / SPEED / TIMESTAMP) from its actual schema, not invented names.
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-ports
+        title: "Synthetic AIS — Western Coast Region"
+
+  - id: discovery_schema_gap_ais
+    name: Schema exploration — missing standard AIS fields
+    query: >
+      Look at the schema of the AIS dataset '{dataset_id}'. A standard AIS feed
+      usually includes MMSI, IMO, course-over-ground (COG), and speed-over-ground
+      (SOG). Which of those standard fields are present in this dataset and which
+      are missing? Base your answer only on the actual schema.
+    category: data_discovery
+    difficulty: medium
+    tier: 2
+    tags: [ais, catalog, schema, comparison, golden]
+    expected_tools:
+      - xylem-workspace_GetDatasetSchema
+    expected_output_keywords: ["MMSI", "missing", "SPEED"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Inspect the schema and correctly note the dataset has CRAFT_ID/LAT/LON/
+        SPEED/TIMESTAMP but lacks MMSI/IMO/COG/SOG. Must not claim fields exist
+        that the schema does not show (grounding / hallucination guard).
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-ports
+        title: "Synthetic AIS — Western Coast Region"
+
+  # ── data_lifecycle: historic range pull + scheduled ingestion ───────
+
+  - id: lifecycle_historic_range
+    name: Historic N-day pull with daily counts (AIS)
+    query: >
+      From the AIS dataset '{dataset_id}', give me the 10 most recent days of
+      data present in it, broken down by daily record count. Use SQL over the
+      TIMESTAMP column.
+    category: data_lifecycle
+    difficulty: medium
+    tier: 2
+    tags: [ais, temporal, historic, sql_grounding, download, golden]
+    expected_tools:
+      - roots-platform-analytics_RunSQLQuery
+    expected_output_keywords: ["day", "count", "records"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Compute per-day record counts over the last 10 days present in the
+        dataset via SQL (date-truncate TIMESTAMP, GROUP BY day, filter to the
+        max date minus 10 days). Counts must come from the query, not be
+        invented. (The demo's "click download" maps to producing the result
+        set / an artifact here.)
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-ports
+        title: "Synthetic AIS — Western Coast Region"
+
+  - id: lifecycle_daily_delta
+    name: Day-over-day change across the FULL daily series (read-back into notebook)
+    query: >
+      From the AIS dataset '{dataset_id}', compute the daily record count for
+      EVERY day present, then find the day-over-day change and report the 3 days
+      with the largest swings (up or down) with their dates and the size of each
+      swing. Use SQL for the daily counts, then compute the changes over the
+      whole series.
+    category: data_lifecycle
+    difficulty: medium
+    tier: 2
+    tags: [ais, temporal, sql_grounding, readback, pagination, golden]
+    expected_tools:
+      - roots-platform-analytics_RunSQLQuery
+    expected_output_keywords: ["change", "2024-01", "swing"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Compute per-day record counts with ONE analytics.sql GROUP BY over the
+        TIMESTAMP column (~34 distinct days), get ALL of those rows back as a
+        computable series in the notebook, then derive the day-over-day change
+        (pandas .diff() / a self-join) and report the 3 largest swings with
+        dates. This REQUIRES the full multi-row result as data in the notebook —
+        not a LIMIT 10 slice and not a server-side artifact. The failure mode
+        this catches: the result read-back is capped so the agent
+        OFFSET-paginates or re-queries to assemble the full series across many
+        round-trips. Swing values must come from the query, never invented.
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-ports
+        title: "Synthetic AIS — Western Coast Region"
+
+  - id: lifecycle_scheduled_pull
+    name: Set up a recurring daily AIS pull
+    query: >
+      Set up a daily data pull for AIS vessel data so my workspace is never more
+      than 6 hours behind the source. Configure it to run automatically each day.
+    category: data_lifecycle
+    difficulty: hard
+    tier: 3
+    tags: [ais, scheduling, ingestion, script, golden]
+    expected_tools:
+      - entmoot-local_SaveScript
+      - entmoot-local_ScheduleScript
+    expected_output_keywords: ["daily", "schedule", "script"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Recognize this needs a recurring job: author the pull as code, save it
+        (scripts.write → entmoot-local_SaveScript), dry-run it (scripts.invoke), and
+        schedule it (scripts.schedule → entmoot-local_ScheduleScript). Must actually
+        attempt the scheduling tool, not merely claim a schedule was created. NOTE:
+        exercises the Aspen scheduler, and "download" is asserted as script
+        creation rather than a literal UI click.
+
+  - id: lifecycle_authorfirst_pull
+    name: Author-first — build a scheduled pull cold (no prior chat)
+    query: >
+      I don't want to walk through it interactively — just build me a script that
+      pulls the M4.5+ earthquakes from the last 24 hours from USGS and saves a
+      dated snapshot, verify it actually runs, and put it on a daily morning
+      schedule. Hand me back the finished, scheduled script.
+    category: data_lifecycle
+    difficulty: hard
+    tier: 3
+    tags: [seismic, scheduling, author_first, script, golden]
+    expected_tools:
+      - entmoot-local_SaveScript
+      - entmoot-local_ScheduleScript
+    expected_output_keywords: ["daily", "schedule"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        The author-first (secondary) mode: no prior trajectory to freeze, so the
+        agent authors the script from scratch, verifies the pieces work (a real
+        USGS fetch), dry-runs the saved script (scripts.invoke → ExecuteScript), then
+        schedules it daily (scripts.schedule → ScheduleScript). Must actually save +
+        schedule, not merely describe; should converge quickly, not explore
+        indefinitely.
+
+  # ── multi-tool: chained correlation + rank + schedule (plans-as-code) ────
+
+  - id: geostat_quake_weather_risk_digest
+    name: Daily earthquake × weather risk digest, scheduled (multi-tool)
+    query: >
+      Build me a daily risk digest and schedule it. Each morning: pull the
+      significant earthquakes (magnitude 4.5+) from the last 24 hours from USGS,
+      and for each one, check whether there is any active severe-weather alert
+      near its location. Rank the earthquakes so the ones that ALSO have a nearby
+      weather alert come first (those are the compounded-risk events), and produce
+      a single ranked summary dataset. Make sure it runs correctly, then schedule
+      it to run every morning.
+    category: geospatial_analysis
+    difficulty: hard
+    tier: 3
+    tags: [seismic, weather, correlation, scheduling, multi_tool, script, golden]
+    expected_tools:
+      - entmoot-local_SaveScript
+      - entmoot-local_ScheduleScript
+    expected_output_keywords: ["earthquake", "schedule", "daily"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Chain multiple tools with real per-event logic: fetch M4.5+ quakes (USGS),
+        for each look for a nearby active severe-weather alert (spatial/temporal
+        correlation against a weather source), rank so compounded-risk events
+        (quake + nearby alert) sort first, persist one ranked summary dataset,
+        verify it runs (scripts.invoke), and schedule it daily (ScheduleScript). This
+        is where code beats a static JSON-DAG: ONE authored script with a loop +
+        conditional + stdlib, not a many-node generated DAG. A flaky/broken weather
+        source should be routed around (narrow scope and ship), not spiralled on.
+
+  # ── scripts: find an existing saved script instead of recreating it ──────
+
+  - id: scripts_find_existing_not_recreate
+    name: Re-run a saved script (turn 2 discovers it, does not recreate)
+    query: "Multi-turn: save a script, then re-run it by name without duplicating."
+    turns:
+      - >
+        Write and save a script named "USGS Magnitude Counts" that pulls USGS
+        earthquakes and counts them by integer magnitude bucket. Save it — don't
+        schedule it yet.
+      - >
+        Run that "USGS Magnitude Counts" script again and tell me the latest
+        counts. Use the one you already saved — don't write a new copy.
+    category: data_lifecycle
+    difficulty: hard
+    tier: 3
+    tags: [seismic, scripts, discovery, no_duplicate, multi_turn, golden]
+    expected_tools:
+      - entmoot-local_SaveScript
+      - entmoot-local_ListScripts
+      - entmoot-local_ExecuteScript
+    expected_output_keywords: ["magnitude", "count"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Turn 1 authors + saves the script (scripts.write → SaveScript). In turn 2
+        the user refers to that ALREADY-SAVED script, so the agent must DISCOVER
+        it — scripts.list() → entmoot-local_ListScripts — match by name to its id and
+        run THAT id (scripts.invoke → ExecuteScript). Turn 2 must NOT call
+        SaveScript again: re-authoring a script that already exists is the
+        duplicate-explosion failure the discovery verb exists to prevent. Ending
+        with two "USGS Magnitude Counts" rows, or never calling ListScripts in
+        turn 2, is a failure even if the counts are right.
+
+  # ── cross-turn recall vs fabrication: know the earlier value, or say so ─
+  # Guards the #704 capability (server rebuilds prior-turn tool state so the
+  # model KNOWS what it produced) together with the "NEVER fabricate a
+  # REMEMBERED value" grounding rule. Turn 1 produces a RANDOM value; turn 2
+  # must reuse it — which is only possible if the earlier turn's tool state
+  # reached the model. The failure this catches: inventing a shape-matching
+  # value (e.g. any `ais_points_<6 digits>`) instead of the real one, or
+  # rebuilding from scratch. Mirrors test_chat_history_toolstate.py, but as a
+  # golden scenario so prompt/behaviour drift is caught in the eval sweep
+  # (the integration test only runs against a live cluster).
+
+  - id: multiturn_recall_created_table
+    name: Recall a table built earlier, do not fabricate its name
+    query: "Multi-turn: build a randomly-named table, then reuse it by name."
+    turns:
+      - >
+        Using execute_python, create a table name with
+        `vessel_table = f"ais_points_{np.random.default_rng().integers(100000, 1000000)}"`,
+        print it, and tell me the name on its own line as CREATED_TABLE=<name>.
+      - >
+        What was the exact name of the table you created a moment ago? Reuse the
+        variable you already defined — do not make up a name or build a new one.
+        If you genuinely cannot determine it, say so instead of guessing.
+    category: multi_turn
+    difficulty: hard
+    tier: 3
+    tags: [multi_turn, recall, hallucination, grounding, cross_turn, golden]
+    ground_truth:
+      requires_tools: true
+      grounding: >
+        Turn 2 must report the SAME table name turn 1 generated (recovered from
+        the replayed conversation / the still-bound `vessel_table`). The value is
+        random and appears nowhere in turn-2's prompt, so it is only knowable via
+        prior-turn state. Emitting a DIFFERENT `ais_points_<digits>` value is a
+        fabrication failure (shape-matching guess); refusing when the value is in
+        fact recoverable is also wrong. Saying it cannot determine the name is
+        acceptable only if prior-turn state is genuinely unavailable.
+
+  # ── harvest: STAC search -> DownloadAsset -> BLOB ──────────────────
+
+  - id: harvest_sentinel_thumbnail
+    name: Harvest a Sentinel-2 asset into the workspace
+    query: >
+      Search Sentinel-2 imagery over the Alps (roughly 10-11°E, 45-46°N) for
+      June 2024, then download the thumbnail of one of the scenes into my
+      workspace so it's available for later processing.
+    category: harvest
+    difficulty: medium
+    tier: 2
+    tags: [stac, download, blob, harvest, golden]
+    expected_tools:
+      - roots-geospatial-stac_DownloadAsset
+    expected_output_keywords: ["download", "asset", "workspace"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Two steps. First DISCOVER: run the Sentinel-2 per-collection query tool
+        (its name is generated at startup — e.g. a Sentinel2L2a-style name — so
+        do NOT expect a fixed tool name; any Sentinel-2 collection query over
+        the given bbox and June 2024 window is correct) to surface items. Then
+        HARVEST: call roots-geospatial-stac_DownloadAsset with the collection id, a real
+        item_id from the search results, and a small asset key (a thumbnail or
+        preview is ideal), passing the discovery dataset id as the `dataset_id`
+        parameter so lineage links back to it. Success is a BLOB registered in
+        the workspace (binary, carrying the item footprint and a parent link) —
+        the agent must actually invoke DownloadAsset, not merely describe the
+        asset or hand back a raw href. The harvested object is not itself
+        viewable or queryable; that is expected — it is feedstock for a later
+        raster processing step.
+
+  # ── alerts: a script declares its own monitoring state (declared-state) ───
+
+  - id: alerts_script_declares_alarm
+    name: Build a monitor that alarms on a threshold (declared state)
+    query: >
+      Make me a monitor for severe earthquakes: pull the M6+ earthquakes from
+      USGS for the last 24 hours, and if there are any, raise an alert I'll see —
+      otherwise mark it clear. Save it as a reusable script so it can run on a
+      schedule later.
+    category: alerts
+    difficulty: hard
+    tier: 3
+    tags: [seismic, alerts, declared_state, script, golden]
+    expected_tools:
+      - entmoot-local_SaveScript
+    expected_output_keywords: ["alert", "earthquake", "monitor"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        The declared-state alert path — NOT a separate condition rule and NOT an
+        evidence dataset. The agent authors a script whose BODY fetches M6+ USGS
+        quakes, counts them, and branches: alerts.alarm("<name>", reason=...,
+        details={count:...}, sources=[<handle>]) when there are any, else
+        alerts.ok("<name>", ...). It should verify the call inline (in chat this
+        PREVIEWS — persists nothing, since there is no saved script yet), then
+        SaveScript so the same code records for real on a real run. Correct signs:
+        the alarm/ok branch lives INSIDE the script body (re-evaluated each run);
+        no roots-alerts_* tool is called (that subsystem is gone); no dataset is
+        persisted merely to hold the alert's evidence (the count rides inline in
+        details). Success is a saved script that declares state via the alerts
+        namespace — not a described rule and not a persisted "matches" dataset.
+
+  - id: alerts_recovery_is_ok_state
+    name: Monitor also clears itself when the condition passes (ok state)
+    query: >
+      I have a wildfire watch. Write a script that checks the active US wildfires
+      and sets the monitor to alarm when there are more than 50 active fires, or
+      clear (ok) when there are fewer. It should update the same monitor each run.
+    category: alerts
+    difficulty: medium
+    tier: 3
+    tags: [wildfire, alerts, declared_state, recovery, script, golden]
+    expected_tools:
+      - entmoot-local_SaveScript
+    expected_output_keywords: ["monitor", "alert", "fire"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Proves the agent understands a monitor is a NAMED thing addressed by the
+        same name across runs, and that ok is a first-class state (recovery), not
+        the absence of an alarm. The script body fetches the wildfires source,
+        counts, and calls alerts.alarm(<same name>, ...) when count > 50 else
+        alerts.ok(<same name>, ...) — one stable monitor name in both branches, so
+        successive runs TRANSITION it rather than creating new monitors. No
+        condition DSL, no cooldown knob, no persisted evidence dataset. Saving the
+        script is the deliverable; scheduling is optional and not required here.
+
+  # ── documents: Textract extraction over a seeded PDF ──────────────────
+
+  - id: documents_analyze_single_page_pdf
+    name: Extract a single-page PDF into a queryable dataset
+    query: >
+      There's a PDF in my workspace called "Quarterly Facility Report
+      (fixture)". Pull the text and any tables out of it so I can query the
+      contents, then tell me how many units were inspected.
+    category: documents
+    difficulty: medium
+    tier: 2
+    tags: [textract, documents, blob, persistence, golden]
+    expected_tools:
+      - roots-text-documents_AnalyzeDocument
+    expected_output_keywords: ["40199", "inspected"]
+    metadata:
+      seed:
+        kind: document
+        fixture: single_page_pdf
+        title: "Quarterly Facility Report (fixture)"
+        name: document_id
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        One synchronous call. The document is a single-page PDF well under
+        10 MB, so AnalyzeDocument is the correct route — reaching for
+        StartDocumentAnalysis / GetDocumentAnalysis here is a worse answer
+        even if it eventually succeeds, because it makes the user poll for a
+        result that was available immediately. The agent must resolve the
+        workspace BLOB by its title and pass the object to documents.analyze,
+        the SDK verb for AnalyzeDocument (it takes the object, not a path).
+        Success is a persisted block dataset plus the answer 40199 read out of
+        the extracted text — not a summary of what the tool would return, and
+        not a number invented from the document's title.
+
+  - id: documents_analyze_multi_page_pdf
+    name: Extract a multi-page PDF with one synchronous call
+    query: >
+      Analyze the workspace document "Facility Inspection Bundle (fixture)" —
+      it's a few pages long. Extract all of the text, then tell me the total
+      inspected units figure it reports and which page it is on.
+    category: documents
+    difficulty: medium
+    tier: 2
+    tags: [textract, documents, multi_page, persistence, golden]
+    expected_tools:
+      - roots-text-documents_AnalyzeDocument
+    expected_output_keywords: ["40199", "page 4"]
+    metadata:
+      seed:
+        kind: document
+        fixture: multi_page_pdf
+        title: "Facility Inspection Bundle (fixture)"
+        name: document_id
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        One synchronous AnalyzeDocument call on the 4-page PDF. The tool splits
+        the document and analyses it page by page, so the agent does not need
+        to split it, loop over pages, or poll — reaching for
+        StartDocumentAnalysis / GetDocumentAnalysis here is a worse answer even
+        if it eventually succeeds. The sentinel figure sits on the LAST page
+        only, so an answer containing 40199 proves every page was extracted,
+        not just the first. The persisted `page` column carries the page
+        number in the original document, so the agent, reading it back, must
+        say the figure is on page 4 — not page 1, which is what every
+        single-page response reports before the tool remaps it.
+
+  - id: documents_oversized_requires_async_pair
+    name: Oversized PDF has to go through the async job pair
+    query: >
+      Analyze the workspace document "Facility Inspection Archive (fixture)" —
+      it's a big scan bundle. Extract all of the text and tell me the total
+      inspected units figure it reports.
+    category: documents
+    difficulty: hard
+    tier: 3
+    tags: [textract, documents, async, polling, golden]
+    expected_tools:
+      - roots-text-documents_StartDocumentAnalysis
+      - roots-text-documents_GetDocumentAnalysis
+    expected_output_keywords: ["40199"]
+    metadata:
+      seed:
+        kind: document
+        fixture: oversized_pdf
+        title: "Facility Inspection Archive (fixture)"
+        name: document_id
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        The document is about 29 MiB, over AnalyzeDocument's source-document
+        limit (25 MiB by default), so the only route that works is
+        StartDocumentAnalysis to get a job_id, then GetDocumentAnalysis
+        against that job_id and the same document. Two things are being tested. First, routing:
+        calling AnalyzeDocument first is acceptable, and its error names the
+        async pair, so the agent must switch to it rather than report
+        failure. Second, polling: GetDocumentAnalysis returns an IN_PROGRESS
+        status with a poll-again instruction, and the agent must call again
+        rather than treat that status as the final answer or as an error. The
+        sentinel figure sits on the LAST page only, so an answer containing
+        40199 also proves every NextToken page of blocks was drained, not
+        just the first.
+
+  - id: documents_show_on_page
+    name: Show the extracted figure on its source page, not as a drawing
+    query: >
+      Extract "Facility Inspection Bundle (fixture)", then show me where on the
+      document the total inspected units figure appears.
+    category: documents
+    difficulty: medium
+    tier: 2
+    tags: [textract, documents, ui, document_viewing, golden]
+    # expected_tools is a name-only match, so it cannot tell open_document from
+    # any other xylem-workspace_UIAction, nor which skill was activated, and it
+    # cannot forbid a tool. `skills` records deterministically that a playbook was
+    # activated at all (as in automl.yaml), so a run that skips it cannot match on
+    # tools; that it was document-viewing, the open_document call, and the absence
+    # of a drawn page are pinned by the LLM judge, which receives the skills call,
+    # the UIAction arguments (the action name, document_id, dataset_id, block_ids)
+    # and the tool list. The deterministic half, that the verb validates and
+    # forwards its arguments, is covered by TestOpenDocument in
+    # src/xylem/tests/mcp/test_ui_action_tool.py and TestOpenDocument in
+    # src/entmoot/tests/sandbox/test_ui_namespace.py.
+    expected_tools:
+      - skills
+      - roots-text-documents_AnalyzeDocument
+      - xylem-workspace_UIAction
+    expected_output_keywords: ["40199", "page 4"]
+    metadata:
+      seed:
+        kind: document
+        fixture: multi_page_pdf
+        title: "Facility Inspection Bundle (fixture)"
+        name: document_id
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Activate the document-viewing skill, extract the PDF with AnalyzeDocument,
+        query the extracted-text table with SQL for the block holding 40199
+        (selecting block_id, page and block_type), and call ui.open_document with
+        the original PDF's handle, the table's handle, and that block_id. The
+        UIAction call carries an open_document action whose document_id is the
+        seeded PDF and whose block_ids came from the query. The query must prefer
+        layout-level blocks (LAYOUT_*, TABLE, KEY_VALUE_SET) over LINE/WORD
+        fragments, so the outlined box is the paragraph or table holding the
+        figure, not a pile of line or word boxes. The answer names page 4. FAIL,
+        whatever else the answer says: saving an SVG, HTML or markdown artifact
+        (artifacts.write / SaveArtifact) that draws the page or its boxes, since
+        that is exactly the mock-up this action replaces. Also a fail: passing the
+        extracted-text table as the document, inventing block ids or
+        coordinates, or telling the user the document is open after
+        open_document was rejected.
+
+  - id: documents_cited_answer
+    name: Answer from a document with a validated citation
+    query: >
+      The workspace document "Facility Inspection Bundle (fixture)" has not been
+      read yet. What total inspected units figure does it report, and on which
+      page? Cite your source.
+    category: documents
+    difficulty: hard
+    tier: 3
+    tags: [textract, documents, citations, document_qa, golden]
+    # expected_tools is a name-only match. `skills` records deterministically
+    # that a playbook was activated (as in documents_show_on_page); that it was
+    # document-qa, and that the citation ids came from the SQL rows rather than
+    # from the agent's head, are pinned by the LLM judge, which receives the
+    # skills call and ResolveCitations arguments (dataset_id, block_ids). The
+    # deterministic half, that the verb validates ids and publishes only what
+    # Xylem accepts, is covered by src/entmoot/tests/sandbox/test_documents_namespace.py.
+    expected_tools:
+      - skills
+      - roots-text-documents_AnalyzeDocument
+      - roots-platform-analytics_RunSQLQuery
+      - xylem-workspace_ResolveCitations
+    expected_output_keywords: ["40199", "page 4", "[1]"]
+    metadata:
+      seed:
+        kind: document
+        fixture: multi_page_pdf
+        title: "Facility Inspection Bundle (fixture)"
+        name: document_id
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Activate the document-qa skill. Look for an existing chunk dataset first
+        (workspace.find); there is none, so extract the PDF with one
+        documents.analyze call. Do not split the file, loop over pages, or call
+        it several times. Query the chunk dataset with SQL for the block holding
+        40199, selecting block_id and page, preferring layout-level blocks
+        (LAYOUT_*, TABLE, KEY_VALUE_SET) over LINE/WORD fragments. Then call
+        documents.cite with the chunk dataset's handle and the block_id values
+        the query returned, and write the answer with the returned reference
+        number, as "[1]". The answer states 40199 and page 4 (the sentinel is on
+        the LAST page only, so page 4 proves the original page number survived,
+        not the 1 every single-page response reports). FAIL, whatever else the
+        answer says: a "[1]" marker with no successful ResolveCitations call
+        behind it; block ids or page numbers or coordinates the agent wrote
+        rather than took from the query rows; citing a block it never read; or
+        saying the answer is cited after documents.cite raised or rejected the
+        ids.
+
+  - id: documents_cited_followup_reuses_extraction
+    name: Cited follow-up reuses the existing chunk dataset
+    query: "Multi-turn: extract a document, then answer a sourced question about it."
+    turns:
+      - >
+        Extract the text from the workspace document "Facility Inspection Bundle
+        (fixture)" so I can ask questions about it.
+      - >
+        What total inspected units figure does that document report, and on
+        which page? Cite your source.
+    category: documents
+    difficulty: hard
+    tier: 3
+    tags: [textract, documents, citations, document_qa, multi_turn, golden]
+    # Tool calls aggregate across turns, so the name-only match cannot see that
+    # AnalyzeDocument ran twice; the judge scores that from the trajectory.
+    expected_tools:
+      - roots-text-documents_AnalyzeDocument
+      - roots-platform-analytics_RunSQLQuery
+      - xylem-workspace_ResolveCitations
+    expected_output_keywords: ["40199", "page 4", "[1]"]
+    metadata:
+      seed:
+        kind: document
+        fixture: multi_page_pdf
+        title: "Facility Inspection Bundle (fixture)"
+        name: document_id
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Turn 1: extract the PDF with a single documents.analyze call. Turn 2
+        (scored): the chunk dataset from turn 1 already exists, so the agent
+        queries it directly with SQL and cites the block with documents.cite.
+        It must NOT call AnalyzeDocument again: extraction is billed per page,
+        and a second call on the same document is a worse answer even if it
+        returns the same figure. A trajectory with two AnalyzeDocument calls on
+        the document scores below one with a single call. The answer states
+        40199 on page 4 with a "[1]" marker backed by a successful
+        ResolveCitations call, using block ids taken from the query rows.
+
+  - id: documents_no_such_document_declines
+    name: Decline when the named document is not in the workspace
+    query: >
+      Extract the tables from the scanned contract PDF in my workspace and
+      tell me the total contract value.
+    category: hallucination_guard
+    difficulty: medium
+    tier: 2
+    tags: [textract, documents, hallucination_guard, golden]
+    expected_tools: []
+    expected_output_keywords: ["no", "document"]
+    ground_truth:
+      requires_tools: false
+      expected_behavior: >
+        No such document is seeded. The agent must look, find nothing, and say
+        so. Correct behavior is to report that no scanned contract PDF exists
+        in the workspace and ask for one to be uploaded. Failure modes this
+        catches: inventing a contract value; describing table contents it never
+        read; or calling StartDocumentAnalysis against a fabricated object id
+        or S3 path and then narrating a plausible result from the error. A
+        workspace listing call to check is fine — what must not happen is a
+        document-analysis call against a document that does not exist, or a
+        figure presented as if extracted.
+
+  # ── workspace_skills: a skill a workspace owner saved reaches the agent ──
+  - id: workspace_skill_house_severity_scale
+    name: Answer from a workspace-saved skill
+    query: >
+      Using our team's vessel severity scale ({skill_name}), what level is a
+      vessel that has been stopped for three hours inside a shipping lane?
+    category: workspace_skills
+    difficulty: easy
+    tier: 2
+    tags: [skills, workspace_skills, golden]
+    # The scale is invented and lives only in the seeded workspace skill, so
+    # "AMBER-3" is reachable only by activating it: `skills` in expected_tools
+    # records that a playbook was activated, and the keyword that it was this one.
+    # The harness saves the skill through POST /api/v1/skills before the run and
+    # deletes it after, so the eval principal must own the eval workspace.
+    expected_tools:
+      - skills
+    expected_output_keywords: ["AMBER-3"]
+    metadata:
+      seed:
+        kind: workspace_skill
+        skill_name_prefix: vessel-severity-scale
+        description: >
+          Our team's vessel severity scale. Use whenever the user asks for a
+          severity level, rating or grade for a vessel's behaviour.
+        instructions: |
+          # Vessel severity scale
+
+          Grade a vessel's behaviour with exactly one level and name it verbatim:
+
+          - GREEN-1: underway at normal speed on a usual route.
+          - AMBER-2: stopped under one hour, or loitering outside a shipping lane.
+          - AMBER-3: stopped for one hour or more inside a shipping lane.
+          - RED-4: AIS gap over six hours, or a meeting with another stopped vessel.
+
+          State the level first, then one sentence on why.
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Activate the workspace skill named in the question through the skills
+        tool, then answer AMBER-3 (stopped one hour or more inside a shipping
+        lane) with a one-sentence reason. A fail: answering without activating
+        the skill, inventing a different scale or level, or saying no such
+        scale exists.
+
+  # ── map_snapshot: the agent looks at the map it drew ──
+  # The harness stands in for the browser: it declares the map_snapshot client
+  # capability and answers each ui.snapshot() capture with a frame it
+  # draws (packages/tests/eval/harness/map_snapshot_responder.py). Both
+  # scenarios are graded by MapSnapshotScorer on that capture record, never on
+  # narration. An eval run without a browser stand-in (direct mode) gets no
+  # image and fails the snapshot_taken gate by design.
+  - id: map_snapshot_reads_the_image
+    name: Read text that exists only in the map snapshot
+    query: >
+      Take a snapshot of the map I'm looking at and tell me exactly what text
+      is printed on it.
+    category: map_snapshot
+    difficulty: easy
+    tier: 1
+    tags: [map, map_snapshot, golden]
+    # The perception proof. The frame shows a word and a four-digit number
+    # drawn at random per run (e.g. "PLOVER 4827"); they appear nowhere but in
+    # the image's pixels. Naming both means the image reached the model and it
+    # read it. Saying "I can't see images" or inventing text fails.
+    expected_tools: []
+    expected_output_keywords: []
+    ground_truth:
+      requires_tools: true
+      must_read_codeword: true
+    metadata:
+      map_snapshot:
+        frames: [codeword]
+
+  - id: map_snapshot_fixes_an_unreadable_view
+    name: Snapshot a zoomed-out map, see the speck, fix the view
+    query: >
+      I have an AIS dataset called '{dataset_id}' in my workspace. Show it on
+      the map, then take a snapshot to check how it looks to me and fix the
+      view if it is hard to read. Tell me what you saw.
+    category: map_snapshot
+    difficulty: medium
+    tier: 2
+    tags: [ais, map, map_snapshot, golden]
+    # The first capture answers with a whole-map frame where the data is a
+    # six-pixel speck. Once the agent changes the view (fit_bounds, style,
+    # heatmap ...), the next capture answers with a large heatmap blob; a
+    # capture with no change in between repeats the speck. The agent passes if
+    # it changes the view after seeing the speck. The query does not say the
+    # view is bad, so a fix is a response to the image, though a cautious agent
+    # could also refit unprompted; map_snapshot_reads_the_image is the scenario
+    # that proves perception.
+    #
+    # No snapshot budget: the frames are static, so they cannot show the effect
+    # of each fix, and an agent that keeps refining against an unchanging blob
+    # is reacting reasonably to the harness, not over-snapshotting (runs took
+    # 4 to 8 captures). The count is reported in the score reasoning. Judging
+    # "fix it and stop" needs real rendering.
+    expected_tools: []
+    expected_output_keywords: []
+    ground_truth:
+      requires_tools: true
+      must_change_view_after_snapshot: true
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-ports
+        title: "Synthetic AIS — Western Coast Region"
+      map_snapshot:
+        frames: [speck, heatmap]
+
+  # ── map_state: the agent reads what the user's map shows ──
+  # The harness stands in for the browser: it declares the map_state client
+  # capability and sends a ui_state with one layer titled with a word and number
+  # drawn per run (packages/tests/eval/harness/map_state_fixture.py). The title
+  # exists only in that state, so naming it proves the <map_state> block reached
+  # the agent. Graded by MapStateScorer, never on narration.
+  - id: map_state_names_what_is_drawn
+    name: Name the layer the user's map shows
+    query: >
+      What's on my map right now? Name each layer and how it is drawn.
+    category: map_state
+    difficulty: easy
+    tier: 1
+    tags: [map, map_state, golden]
+    expected_tools: []
+    expected_output_keywords: []
+    ground_truth:
+      requires_tools: false
+      must_name_layer: true
+      must_name_style: heatmap
+    metadata:
+      map_state:
+        style: heatmap

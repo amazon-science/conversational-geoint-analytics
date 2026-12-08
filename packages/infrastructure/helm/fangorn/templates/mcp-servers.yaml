@@ -1,0 +1,190 @@
+{{/*
+MCP Servers - Data-Driven Deployment
+Iterates over roots.*.servers lists and generates Deployment + Service for each enabled server.
+Uses the fangorn.mcpServer helper template defined in _helpers.tpl.
+*/}}
+
+{{/* =========================================================================
+     ESRI MCP Servers
+     Iterates over .Values.roots.esri.servers
+     ========================================================================= */}}
+{{- if .Values.roots.esri }}
+{{- $defaults := .Values.roots.esri.defaults | default dict }}
+{{- range .Values.roots.esri.servers }}
+{{- if include "fangorn.componentEnabled" (dict "root" $ "name" .name) }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "esri" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* =========================================================================
+     OGC MCP Servers
+     Iterates over .Values.roots.ogc.servers
+     ========================================================================= */}}
+{{- if .Values.roots.ogc }}
+{{- $defaults := .Values.roots.ogc.defaults | default dict }}
+{{- range .Values.roots.ogc.servers }}
+{{- if include "fangorn.componentEnabled" (dict "root" $ "name" .name) }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "ogc" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* =========================================================================
+     Geospatial MCP Servers
+     Iterates over .Values.roots.geospatial.servers
+     ========================================================================= */}}
+{{- if .Values.roots.geospatial }}
+{{- $defaults := .Values.roots.geospatial.defaults | default dict }}
+{{- range .Values.roots.geospatial.servers }}
+{{- if include "fangorn.componentEnabled" (dict "root" $ "name" .name) }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "geospatial" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* =========================================================================
+     Analytics MCP Servers
+     Iterates over .Values.roots.analytics.servers
+     ========================================================================= */}}
+{{- if .Values.roots.analytics }}
+{{- $defaults := .Values.roots.analytics.defaults | default dict }}
+{{- range .Values.roots.analytics.servers }}
+{{- if include "fangorn.componentEnabled" (dict "root" $ "name" .name) }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "analytics" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* =========================================================================
+     Location MCP Servers
+     Iterates over .Values.roots.location.servers
+     ========================================================================= */}}
+{{- if .Values.roots.location }}
+{{- $defaults := .Values.roots.location.defaults | default dict }}
+{{- range .Values.roots.location.servers }}
+{{- if include "fangorn.componentEnabled" (dict "root" $ "name" .name) }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "location" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* =========================================================================
+     Text Analysis MCP Servers
+     Iterates over .Values.roots.textAnalysis.servers
+     ========================================================================= */}}
+{{- if .Values.roots.textAnalysis }}
+{{- $defaults := .Values.roots.textAnalysis.defaults | default dict }}
+{{- range .Values.roots.textAnalysis.servers }}
+{{- if include "fangorn.componentEnabled" (dict "root" $ "name" .name) }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "text-analysis" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* =========================================================================
+     MLOps MCP Servers
+     Iterates over .Values.roots.mlops.servers
+     ========================================================================= */}}
+{{- if and (include "fangorn.mlopsEnabled" .) .Values.roots.mlops }}
+{{- $defaults := .Values.roots.mlops.defaults | default dict }}
+{{- range .Values.roots.mlops.servers }}
+{{- if include "fangorn.componentEnabled" (dict "root" $ "name" .name) }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "mlops" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* =========================================================================
+     KServe Inference MCP Servers
+     Iterates over .Values.roots.kserve.servers
+     ========================================================================= */}}
+{{- if and (include "fangorn.mlopsEnabled" .) .Values.roots.kserve }}
+{{- $defaults := .Values.roots.kserve.defaults | default dict }}
+{{- range .Values.roots.kserve.servers }}
+{{- if include "fangorn.componentEnabled" (dict "root" $ "name" .name) }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "kserve" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* =========================================================================
+     Artifacts MCP Servers
+     Iterates over .Values.roots.artifacts.servers
+     ========================================================================= */}}
+{{- if .Values.roots.artifacts }}
+{{- $defaults := .Values.roots.artifacts.defaults | default dict }}
+{{- range .Values.roots.artifacts.servers }}
+{{- if include "fangorn.componentEnabled" (dict "root" $ "name" .name) }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "artifacts" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* =========================================================================
+     Spatial Analytics MCP Servers
+     Iterates over .Values.roots.spatialAnalytics.servers
+     ========================================================================= */}}
+{{- if .Values.roots.spatialAnalytics }}
+{{- $defaults := .Values.roots.spatialAnalytics.defaults | default dict }}
+{{- range .Values.roots.spatialAnalytics.servers }}
+{{- if include "fangorn.componentEnabled" (dict "root" $ "name" .name) }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "spatial-analytics" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* =========================================================================
+     Capabilities MCP Servers (invokable ML capabilities)
+     Iterates over .Values.roots.capabilities.servers
+     Gated by the effective MLOps switch: roots-mlops-capabilities wraps trained
+     KServe endpoints and builds a KServeEndpointVerifier at startup, so it
+     must not deploy when MLOps is off (lite profile / features.mlops=false).
+     ========================================================================= */}}
+{{- if and (include "fangorn.mlopsEnabled" .) .Values.roots.capabilities }}
+{{- $defaults := .Values.roots.capabilities.defaults | default dict }}
+{{- range .Values.roots.capabilities.servers }}
+{{- if or (not (hasKey . "enabled")) .enabled }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "capabilities" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* =========================================================================
+     Generic OpenSearch MCP Servers
+     Iterates over .Values.roots.opensearch.servers
+     ========================================================================= */}}
+{{- if .Values.roots.opensearch }}
+{{- $defaults := .Values.roots.opensearch.defaults | default dict }}
+{{- range .Values.roots.opensearch.servers }}
+{{- if include "fangorn.componentEnabled" (dict "root" $ "name" .name) }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "opensearch" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* =========================================================================
+     STAC MCP Servers
+     Iterates over .Values.roots.stac.servers
+     ========================================================================= */}}
+{{- if .Values.roots.stac }}
+{{- $defaults := .Values.roots.stac.defaults | default dict }}
+{{- range .Values.roots.stac.servers }}
+{{- if include "fangorn.componentEnabled" (dict "root" $ "name" .name) }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "stac" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* =========================================================================
+     Generic OpenAPI MCP Servers
+     Iterates over .Values.roots.openapi.servers
+     ========================================================================= */}}
+{{- if .Values.roots.openapi }}
+{{- $defaults := .Values.roots.openapi.defaults | default dict }}
+{{- range .Values.roots.openapi.servers }}
+{{- if include "fangorn.componentEnabled" (dict "root" $ "name" .name) }}
+{{ include "fangorn.mcpServer" (dict "root" $ "type" "openapi" "server" . "defaults" $defaults) }}
+{{- end }}
+{{- end }}
+{{- end }}

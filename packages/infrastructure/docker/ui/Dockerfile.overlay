@@ -1,0 +1,44 @@
+# check=skip=InvalidDefaultArgInFrom,CopyIgnoredFile
+# Rebuild fangorn-ui offline on the shipped image, with the node_modules of the
+# shipped fangorn-ui:dev; run through scripts/rebuild-from-bundle.sh. See
+# docs/deployment/build-from-source.md.
+ARG BASE_IMAGE
+ARG DEPS_IMAGE
+
+FROM ${DEPS_IMAGE} AS deps
+
+# Every later stage starts from this one, so nothing else runs until the check
+# passes.
+# checkov:skip=CKV_DOCKER_2:the shipped image's HEALTHCHECK is inherited
+FROM ${BASE_IMAGE} AS checked
+ARG SHIPPED_STAMP=
+USER root
+RUN --mount=type=bind,target=/tmp/overlay \
+    --mount=type=bind,from=deps,source=/opt/ui-deps,target=/tmp/deps \
+    node /tmp/overlay/packages/infrastructure/docker/ui/overlay_check.mjs \
+    /tmp/overlay /tmp/deps "${SHIPPED_STAMP}"
+
+FROM checked AS builder
+RUN find /app -mindepth 1 -delete
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY packages/ui/core ./packages/ui/core
+COPY packages/ui/react ./packages/ui/react
+COPY packages/ui/plugins ./packages/ui/plugins
+COPY packages/ui/app/ .
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV NODE_OPTIONS="--experimental-vm-modules --no-warnings"
+RUN npm run build
+
+# The old app goes first, so no stale chunk outlives the rebuild.
+FROM checked
+ARG BASE_IMAGE
+RUN find /app -mindepth 1 -delete
+COPY --from=builder --chown=nextjs:nodejs /app/public ./public
+COPY --from=builder --chown=nextjs:nodejs /app/scripts ./scripts
+COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+RUN chmod +x ./scripts/start.cjs
+USER nextjs
+
+LABEL org.opencontainers.image.base.name="${BASE_IMAGE}"

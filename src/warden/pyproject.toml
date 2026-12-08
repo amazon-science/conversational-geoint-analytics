@@ -1,0 +1,61 @@
+[project]
+name = "fangorn-warden"
+version = "0.0.0"
+description = "Warden - Authorization Service for the Fangorn Platform"
+requires-python = ">=3.13"
+license = {text = "MIT"}
+authors = [
+    {name = "Fangorn Team"},
+]
+keywords = [
+    "Authorization",
+    "Security",
+    "ABAC",
+    "RBAC",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
+dependencies = [
+    "fangorn-heartwood[db]",
+    "fastapi==0.165.0",
+    "uvicorn==0.55.0",
+    "httpx==0.29.0",
+    "pyjwt[crypto]>=2.15.1",
+    "asyncpg>=0.32.0",
+    "starlette>=1.10.0",
+]
+
+[project.scripts]
+warden-server = "fangorn.warden.api.main:main"
+
+[project.optional-dependencies]
+test = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.8.0",
+]
+
+[build-system]
+requires = ["setuptools >=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["fangorn.warden*"]
+
+[tool.uv.sources]
+fangorn-heartwood = { workspace = true }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"

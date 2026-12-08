@@ -1,0 +1,31 @@
+[project]
+name = "spark-iceberg"
+version = "0.0.0"
+description = "Fangorn PySpark Iceberg compaction jobs"
+requires-python = ">=3.11"
+dependencies = [
+    "fangorn-heartwood",
+    # RDS IAM token minting for the JDBC catalog under ICEBERG_IAM_AUTH
+    # (fangorn.heartwood.db.iam imports boto3 lazily; the job must supply it).
+    "boto3>=1.40.61",
+]
+
+# The image installs no pyspark wheel: spark-submit runs the jobs on
+# $SPARK_HOME/python/lib/pyspark.zip from the Spark base image. This pin is for
+# running and type-checking the jobs outside the image.
+[dependency-groups]
+dev = [
+    "pyspark==4.1.4",
+]
+
+[build-system]
+requires = ["setuptools>=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+# spark-submit runs the jobs as scripts (jobs/iceberg_compact.py), so there is
+# no package to build; this file only lists their dependencies.
+packages = []
+
+[tool.uv.sources]
+fangorn-heartwood = { workspace = true }

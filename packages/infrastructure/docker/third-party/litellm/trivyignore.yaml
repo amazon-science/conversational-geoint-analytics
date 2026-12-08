@@ -1,0 +1,12 @@
+# The exceptions the third-party scan applies to Fangorn's build of LiteLLM, and to no other image.
+# What may go here, and what each entry must carry, is in CONTRIBUTING.md,
+# "Security scan".
+vulnerabilities:
+  - id: CVE-2026-112940
+    purls:
+      - pkg:pypi/filelock@3.32.7
+    statement: >-
+      LiteLLM requires filelock below 4, and the fix is only in 4.2.1, so the
+      Python environment can't take it until LiteLLM raises that cap. LiteLLM
+      locks only files in its own cache directory inside the container.
+    expired_at: 2027-01-06

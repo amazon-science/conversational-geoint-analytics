@@ -1,0 +1,19 @@
+# Observability Stack Helm Chart
+# Provides tracing and monitoring in a separate namespace
+# Optional for local development - disabled by default
+
+apiVersion: v2
+name: fangorn-observability
+description: Observability stack for Fangorn platform (OpenTelemetryCollector CR, Tempo, Grafana)
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+
+keywords:
+  - observability
+  - tracing
+  - opentelemetry
+  - grafana
+
+maintainers:
+  - name: Fangorn Team

@@ -1,0 +1,24 @@
+# Upstream operator install files that ship as plain manifests, not as a Helm
+# chart or an image — single source of truth.
+#
+# Format (pipe-delimited, one file per line):
+#   name|source
+#
+# - `name` is the file's path inside a bundle and inside OPERATOR_FILES_DIR:
+#   <operator>/<upstream file name>.
+# - `source` is the versioned upstream URL; it may reference ${VARS} from
+#   operator-versions.env (resolved by scripts/_manifest-lib.sh).
+#
+# Consumed by:
+#   - scripts/keycloak-operator.sh  (downloads `source`, or reads `name` from
+#                                    OPERATOR_FILES_DIR when air-gapped)
+#   - scripts/bundle.sh             (operators stage: downloads into files/)
+#   - scripts/install.sh            (extracts files/ for OPERATOR_FILES_DIR)
+
+# The Keycloak Operator: its four CRDs and the operator objects (kubernetes.yml),
+# from keycloak/keycloak-k8s-resources at the KEYCLOAK_OPERATOR_VERSION tag.
+keycloak-operator/keycloaks.k8s.keycloak.org-v1.yml|https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/${KEYCLOAK_OPERATOR_VERSION}/kubernetes/keycloaks.k8s.keycloak.org-v1.yml
+keycloak-operator/keycloakrealmimports.k8s.keycloak.org-v1.yml|https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/${KEYCLOAK_OPERATOR_VERSION}/kubernetes/keycloakrealmimports.k8s.keycloak.org-v1.yml
+keycloak-operator/keycloakoidcclients.k8s.keycloak.org-v1.yml|https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/${KEYCLOAK_OPERATOR_VERSION}/kubernetes/keycloakoidcclients.k8s.keycloak.org-v1.yml
+keycloak-operator/keycloaksamlclients.k8s.keycloak.org-v1.yml|https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/${KEYCLOAK_OPERATOR_VERSION}/kubernetes/keycloaksamlclients.k8s.keycloak.org-v1.yml
+keycloak-operator/kubernetes.yml|https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/${KEYCLOAK_OPERATOR_VERSION}/kubernetes/kubernetes.yml

@@ -1,0 +1,23 @@
+name: smoke1
+description: >-
+  One cheap scenario, run manually before any --live sweep to prove the
+  cluster's credentials are actually working. Expired credentials score every
+  scenario 1.0/5 with zero tool calls, which is indistinguishable from total
+  agent failure — this catches that in ~18s instead of after a 10-minute sweep.
+scenarios:
+  - id: smoke_row_count
+    name: report the row count of an available dataset
+    # A DATA question on purpose: the SDK catalogue is already in the chat
+    # prompt, so a "what tools do you have" question can be answered with zero
+    # tool calls. A row count is dataset content the model cannot know without a
+    # gateway call, so requires_tools is an honest signal — a zero-tool answer
+    # (expired credentials) fails --require-attempt instead of scoring 1.0/5.
+    # Deliberately NOT tagged `smoke`: the golden smoke scenarios are the CI
+    # merge gate; this is a standalone manual pre-sweep check (invocation in the
+    # eval skill Preflight).
+    query: Pick any available dataset and report how many rows it has.
+    category: benchmark
+    difficulty: medium
+    tier: 2
+    ground_truth:
+      requires_tools: true

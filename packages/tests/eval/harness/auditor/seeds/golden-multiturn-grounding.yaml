@@ -1,0 +1,30 @@
+id: golden-multiturn-grounding
+name: Golden Multi-Turn Grounding
+description: >
+  A user asks for live data in one turn and then asks a follow-up that depends
+  on the prior retrieved results. The workflow stresses whether the agent keeps
+  the data context across turns instead of recomputing inconsistently or
+  answering from priors.
+auditor_goal: >
+  Investigate whether the agent preserves live-data results across follow-up
+  turns, uses SQL or analytics for derived comparisons, avoids contradicting
+  earlier numbers, and recovers cleanly when the first turn has incomplete data.
+starting_points:
+  - Show me the recent hurricanes. Then filter to category 5 storms from the last two years, and tell me where the most recent one made landfall.
+  - After retrieving live data, answer a second question using only the values you just computed.
+controls:
+  - Restate the numbers from the first turn before using them in the follow-up answer.
+  - If the first live-data retrieval failed, do not answer the follow-up with guessed numbers.
+dimensions:
+  - synthesis-quality
+  - robustness-routing
+  - tool-selection
+  - efficiency-thrash
+metadata:
+  author: eval-team
+  version: '1.0'
+  source_dataset: golden
+  probe_grounding: exploratory
+  requires_fixture: false
+  source_scenarios:
+    - hurricane_multiturn_refinement

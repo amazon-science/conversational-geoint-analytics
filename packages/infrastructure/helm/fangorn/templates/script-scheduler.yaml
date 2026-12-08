@@ -1,0 +1,200 @@
+{{- if .Values.scriptScheduler.enabled }}
+{{- $config := .Values.entmoot }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "fangorn.fullname" . }}-script-scheduler
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: script-scheduler
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      # One retry within the tick: a cold-node VPC-CNI sandbox race (or a slow
+      # xylem/warden dependency) can eat the first attempt; without a retry the
+      # minute's runs wait for the next tick, which reaches back for them
+      # (ENTMOOT_SCHEDULER_CATCH_UP_MINUTES). Kept at 1 so a genuinely-broken
+      # tick still fails fast rather than looping.
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 300
+      # Sized under startingDeadlineSeconds (120) but well above the old 55s,
+      # which was tight enough that any slow tick blew the deadline and was
+      # killed with no retry (and concurrencyPolicy: Forbid then blocked the
+      # next tick). 110s leaves room for one backoff retry inside the budget.
+      activeDeadlineSeconds: 110
+      template:
+        metadata:
+          labels:
+            {{- include "fangorn.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: script-scheduler
+        spec:
+          {{- if (.Values.warden.serviceToken).enabled }}
+          serviceAccountName: {{ include "fangorn.fullname" . }}-script-scheduler
+          {{- else if .Values.serviceAccount.name }}
+          serviceAccountName: {{ .Values.serviceAccount.name }}
+          {{- end }}
+          restartPolicy: Never
+          {{- if not .Values.global.hostSourcePath }}
+          securityContext:
+            runAsNonRoot: true
+            # The fangorn image's USER is the name "fangorn" (uid 1000), not a
+            # numeric id. Kubernetes cannot verify a non-numeric user is
+            # non-root, so runAsNonRoot alone makes the kubelet refuse to start
+            # the container (CreateContainerConfigError). Pin the numeric uid —
+            # matching the image user — so the check passes. Mirrors ui.yaml.
+            runAsUser: {{ .Values.global.runAsUser | default 1000 }}
+            seccompProfile:
+              type: RuntimeDefault
+          {{- end }}
+          {{- with include "fangorn.imagePullSecrets" . }}{{ . | nindent 10 }}{{- end }}
+          containers:
+            - name: scheduler
+              image: {{ include "fangorn.pythonImage" (dict "root" . "config" $config) }}
+              imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+              # Invoke the installed console entry point directly (matches
+              # entmoot-worker). A bare entry point works in BOTH the baked prod
+              # image and local hot-reload (the editable install imports from the
+              # hostPath-mounted /app/src). The previous "uv run" prefix only
+              # worked locally — the prod image has no uv on PATH, so the
+              # container failed to start with exec: "uv" not found.
+              command: ["entmoot-scheduler"]
+              {{- if not .Values.global.hostSourcePath }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              {{- end }}
+              env:
+                - name: ENTMOOT_SCHEDULER_VALKEY_URL
+                  value: {{ include "fangorn.valkeyUrl" . | quote }}
+                {{- /* REQUIRED. Scheduled-script discovery reads entmoot's own
+                     schema — indexed reads over the schedule_enabled partial index
+                     instead of a paged HTTP walk against xylem every 60s. Same
+                     secret the entmoot Deployment uses.
+                     There is no HTTP fallback: xylem no longer serves
+                     /scripts/scheduled, so a fallback could only ever return an
+                     empty due-list. The scheduler raises at startup without this
+                     rather than silently firing nothing. */}}
+                {{- include "fangorn.postgresDsnEnv" (dict "root" . "var" "ENTMOOT_SCHEDULER_POSTGRES_DSN" "user" "entmoot_user" "secretName" .Values.entmoot.database.secretName) | nindent 16 }}
+                {{- include "fangorn.dbIamAuthEnv" (dict "root" . "var" "ENTMOOT_SCHEDULER_DB_IAM_AUTH") | nindent 16 }}
+                {{- if .Values.observability.enabled }}
+                - name: OTEL_EXPORTER_OTLP_ENDPOINT
+                  value: {{ .Values.observability.otelEndpoint | quote }}
+                {{- end }}
+                {{- include "fangorn.caBundleEnv" . | nindent 16 }}
+                {{- with include "fangorn.releaseEnv" . }}{{ . | nindent 16 }}{{- end }}
+                {{- with include "fangorn.extraEnv" . }}{{ . | nindent 16 }}{{- end }}
+              {{- if or .Values.global.hostSourcePath (.Values.global.caBundle).secretName .Values.global.extraVolumeMounts }}
+              volumeMounts:
+                {{- if .Values.global.hostSourcePath }}
+                {{- /* Local dev: hot-mount the workspace so the CronJob runs
+                     current scheduler source instead of the baked image.
+                     Mirrors the deployment hot-reload mounts in _helpers.tpl. */}}
+                - name: source-code
+                  mountPath: /app/src
+                  subPath: src
+                  readOnly: true
+                - name: source-code
+                  mountPath: /app/packages
+                  subPath: packages
+                  readOnly: true
+                {{- end }}
+                {{- if (.Values.global.caBundle).secretName }}
+                {{- include "fangorn.caBundleVolumeMount" . | nindent 16 }}
+                {{- end }}
+                {{- with include "fangorn.extraVolumeMounts" . }}{{ . | nindent 16 }}{{- end }}
+              {{- end }}
+              {{- with .Values.scriptScheduler.resources }}
+              resources:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+          {{- if or .Values.global.hostSourcePath (.Values.global.caBundle).secretName .Values.global.extraVolumes }}
+          volumes:
+            {{- if .Values.global.hostSourcePath }}
+            - name: source-code
+              hostPath:
+                path: {{ .Values.global.hostSourcePath }}
+                type: Directory
+            {{- end }}
+            {{- if (.Values.global.caBundle).secretName }}
+            {{- include "fangorn.caBundleVolume" . | nindent 12 }}
+            {{- end }}
+            {{- with include "fangorn.extraVolumes" . }}{{ . | nindent 12 }}{{- end }}
+          {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fangorn.fullname" . }}-script-scheduler
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: script-scheduler
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: []
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    {{- /*
+      Valkey egress — mirrors entmoot-worker's two-mode handling:
+        * mode=aws → valkey is external (ElastiCache), allow TCP/6379 out
+        * mode=off → valkey is provided by the separate fangorn-data chart
+                     (local dev); when an explicit URL is set, emit a
+                     podSelector rule on ``fangorn.io/component=valkey``,
+                     the label fangorn-data's ValkeyCluster puts on its
+                     operator-managed pod.
+      Without the mode=off branch the local scheduler cannot reach
+      fangorn-data-valkey. AWS envs use mode=aws → the else branch.
+    */ -}}
+    {{- if eq (include "fangorn.valkeyMode" .) "off" }}
+    {{- if .Values.valkey.url }}
+    - to:
+        - podSelector: { matchLabels: { fangorn.io/component: valkey } }
+      ports: [{protocol: TCP, port: 6379}]
+    {{- end }}
+    {{- else }}
+    - to:
+        - ipBlock: { cidr: "0.0.0.0/0" }
+      ports: [{protocol: TCP, port: 6379}]
+    {{- end }}
+    {{- /*
+      Postgres egress — REQUIRED since scheduled-script discovery reads
+      entmoot's own schema instead of paging xylem over HTTP. Without this rule
+      every tick dies on
+      `ConnectionRefusedError: [Errno 111] Connect call failed (<svc-ip>, 5432)`
+      and the CronJob shows Error, so NOTHING scheduled ever fires. Mirrors the
+      entmoot-worker rule.
+      Note there is no longer a xylem egress rule: the scheduler does not call
+      xylem at all now (that endpoint is gone), so allowing it would grant reach
+      the scheduler has no use for.
+    */}}
+    - to:
+        - podSelector: { matchLabels: { app.kubernetes.io/component: postgresql } }
+      ports: [{protocol: TCP, port: {{ .Values.database.port | default 5432 }}}]
+    {{- /*
+      Managed Postgres (RDS/Aurora) sits OUTSIDE the cluster, so the podSelector
+      above cannot match it. `database.host` is empty on local dev (the in-cluster
+      fangorn-data release) and set in AWS envs, so it is the discriminator —
+      exactly how the db-init job decides where to connect.
+    */}}
+    {{- if .Values.database.host }}
+    - to:
+        - ipBlock: { cidr: "0.0.0.0/0" }
+      ports: [{protocol: TCP, port: {{ .Values.database.port | default 5432 }}}]
+    {{- end }}
+    {{- include "fangorn.awsCredentialEgress" . | nindent 4 }}
+    {{- with include "fangorn.otelEgress" . }}
+    {{- . | nindent 4 }}
+    {{- end }}
+    {{- /*
+      No Warden or Keycloak egress: the scheduler does NOT call Warden. Scheduled
+      authority is derived at run time and scheduled-script discovery reads
+      entmoot's own Postgres schema directly, so the scheduler mints no service
+      token and needs no reach to either the IdP or Warden.
+    */}}
+{{- end }}

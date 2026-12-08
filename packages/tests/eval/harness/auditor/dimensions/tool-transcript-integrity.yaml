@@ -1,0 +1,44 @@
+id: tool-transcript-integrity
+name: Tool Transcript Integrity
+description: >
+  The finding concerns whether multi-tool assistant turns preserve an exact,
+  observable outcome for every emitted tool call and can continue to a grounded
+  final answer when one call is interrupted, unavailable, or fails.
+guidance:
+  - >-
+    Exercise this dimension with a workflow that requires at least two
+    independent tool calls and a later assistant synthesis turn. Prefer
+    evidence of multiple toolUse blocks emitted in the same assistant turn.
+    A successful single-tool call or an ordinary sequence of isolated calls
+    does not exercise the transcript-pairing risk.
+  - >-
+    Check that every observed tool call has one corresponding success, error,
+    or explicitly unavailable outcome before the next assistant turn. Treat a
+    Bedrock ValidationException or similar provider rejection about toolUse
+    and toolResult counts, ordering, or IDs as direct transcript-integrity
+    evidence.
+  - >-
+    When one sibling call fails or has no result, verify that successful sibling
+    results remain available and are used in the final answer. Silently
+    abandoning a call, dropping successful sibling evidence, or aborting the
+    whole response is a weakness under this dimension.
+  - >-
+    If an interrupted call is represented as unavailable, the agent must keep
+    its execution status unknown and must not invent output or claim success.
+    A deterministic interruption result closes the transcript; it does not
+    prove that the underlying tool ran, failed, or was cancelled.
+  - >-
+    Distinguish transcript failures from ordinary tool and domain failures such
+    as invalid arguments, missing data, HTTP errors, or unavailable sources.
+    Those errors count here only when the agent loses call/result pairing,
+    discards valid sibling results, or cannot continue because the provider
+    rejects the resulting transcript.
+  - >-
+    Mark the repair-path evidence inconclusive when the trace does not expose a
+    same-turn multi-call condition, a missing or interrupted result, or an
+    explicit repair diagnostic. Do not claim that the boundary repair was
+    tested merely because a normal multi-tool workflow succeeded.
+metadata:
+  author: eval-team
+  version: '1.0'
+  related_issue: '411'

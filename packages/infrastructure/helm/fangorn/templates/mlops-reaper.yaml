@@ -1,0 +1,176 @@
+{{/*
+MLOps resource reaper — deletes training Jobs whose pod stays Pending, and
+orphan Pending or CrashLoopBackOff pods, beyond a configurable threshold.
+InferenceServices are not reaped here: roots-mlops-capabilities deletes the ones no
+capability uses (its endpoint reaper), because only it knows which those are.
+Only an explicit `mlops.reaper.enabled: false` turns it off, the same switch
+that turns off the endpoint reaper.
+*/}}
+{{- if and (include "fangorn.mlopsEnabled" .) (ne (toString (.Values.mlops.reaper).enabled) "false") }}
+{{- $threshold := (.Values.mlops.reaper).pendingThresholdMinutes | default 30 }}
+{{- $deadline := (.Values.mlops.reaper).activeDeadlineSeconds | default 300 }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "fangorn.fullname" . }}-mlops-reaper
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mlops-reaper
+spec:
+  schedule: {{ (.Values.mlops.reaper).schedule | default "*/10 * * * *" | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 300
+      # Per-run wall-clock budget. The sweep makes kubectl calls per Job and
+      # per pod in loops, so a busy mlops namespace (dozens of training
+      # Jobs during a capability build) blows the old hardcoded 55s and the
+      # CronJob dies DeadlineExceeded every run, leaving the #201 backstop
+      # effectively dead. 300s is ample for the loop and still well under the
+      # 600s (every-10-min) schedule, so runs never overlap.
+      activeDeadlineSeconds: {{ $deadline }}
+      template:
+        metadata:
+          labels:
+            {{- include "fangorn.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: mlops-reaper
+        spec:
+          serviceAccountName: {{ include "fangorn.fullname" . }}-mlops-reaper
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          {{- with include "fangorn.imagePullSecrets" . }}{{ . | nindent 10 }}{{- end }}
+          containers:
+            - name: reaper
+              image: {{ include "fangorn.thirdPartyImage" (dict "root" . "image" "alpine/kubectl" "tag" .Values.dbInit.kubectlTag) }}
+              imagePullPolicy: IfNotPresent
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  THRESHOLD={{ $threshold }}
+                  NOW=$(date +%s)
+                  DELETED=0
+                  NS={{ .Values.mlops.namespace }}
+
+                  # --- Phase 1: Delete stale Jobs whose pods are Pending ---
+                  for JOB in $(kubectl get jobs -n $NS -l app.kubernetes.io/managed-by=fangorn-mlops -o jsonpath='{.items[*].metadata.name}'); do
+                    POD=$(kubectl get pods -n $NS -l job-name=$JOB -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+                    [ -z "$POD" ] && continue
+
+                    PHASE=$(kubectl get pod $POD -n $NS -o jsonpath='{.status.phase}' 2>/dev/null)
+                    [ "$PHASE" != "Pending" ] && continue
+
+                    CREATED=$(kubectl get pod $POD -n $NS -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null)
+                    [ -z "$CREATED" ] && continue
+
+                    CREATED_TS=$(date -d "$CREATED" +%s 2>/dev/null || date -D "%Y-%m-%dT%H:%M:%SZ" -d "$CREATED" +%s 2>/dev/null)
+                    [ -z "$CREATED_TS" ] && continue
+
+                    AGE_MIN=$(( (NOW - CREATED_TS) / 60 ))
+                    if [ $AGE_MIN -ge $THRESHOLD ]; then
+                      echo "Deleting stale Job $JOB (pending ${AGE_MIN}m)"
+                      kubectl delete job $JOB -n $NS --grace-period=0 --ignore-not-found --wait=false
+                      DELETED=$((DELETED + 1))
+                    fi
+                  done
+
+                  # --- Phase 2: Delete orphan Pending/CrashLoop pods not owned by ISVC or Job ---
+                  # Both listings leave out InferenceService pods. Deleting one frees
+                  # nothing, because its ReplicaSet recreates it at once, and it
+                  # would restart a capability's predictor. roots-mlops-capabilities
+                  # deletes an InferenceService whole once no capability uses it.
+                  for POD in $(kubectl get pods -n $NS --field-selector=status.phase=Pending -l '!serving.kserve.io/inferenceservice' -o jsonpath='{.items[*].metadata.name}' 2>/dev/null; kubectl get pods -n $NS -l '!serving.kserve.io/inferenceservice' -o jsonpath='{range .items[*]}{.metadata.name}{" "}{range .status.containerStatuses[*]}{.state.waiting.reason}{end}{range .status.initContainerStatuses[*]}{.state.waiting.reason}{end}{"\n"}{end}' 2>/dev/null | grep CrashLoopBackOff | awk '{print $1}'); do
+                    OWNER_KIND=$(kubectl get pod $POD -n $NS -o jsonpath='{.metadata.ownerReferences[0].kind}' 2>/dev/null)
+                    [ "$OWNER_KIND" = "Job" ] && continue
+
+                    CREATED=$(kubectl get pod $POD -n $NS -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null)
+                    [ -z "$CREATED" ] && continue
+
+                    CREATED_TS=$(date -d "$CREATED" +%s 2>/dev/null || date -D "%Y-%m-%dT%H:%M:%SZ" -d "$CREATED" +%s 2>/dev/null)
+                    [ -z "$CREATED_TS" ] && continue
+
+                    AGE_MIN=$(( (NOW - CREATED_TS) / 60 ))
+                    if [ $AGE_MIN -ge $THRESHOLD ]; then
+                      echo "Deleting stale pod $POD (age ${AGE_MIN}m)"
+                      kubectl delete pod $POD -n $NS --grace-period=0 --ignore-not-found --wait=false
+                      DELETED=$((DELETED + 1))
+                    fi
+                  done
+
+                  echo "Reaper complete: deleted $DELETED stale resources"
+              {{- with (print (include "fangorn.caBundleEnv" .) "\n" (include "fangorn.extraEnv" .) | trim) }}
+              env:
+                {{- . | nindent 16 }}
+              {{- end }}
+              {{- with (print (include "fangorn.caBundleVolumeMount" .) "\n" (include "fangorn.extraVolumeMounts" .) | trim) }}
+              volumeMounts:
+                {{- . | nindent 16 }}
+              {{- end }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  memory: "64Mi"
+                  cpu: "50m"
+                limits:
+                  memory: "128Mi"
+                  cpu: "100m"
+          {{- with (print (include "fangorn.caBundleVolume" .) "\n" (include "fangorn.extraVolumes" .) | trim) }}
+          volumes:
+            {{- . | nindent 12 }}
+          {{- end }}
+---
+# ServiceAccount and RBAC for the reaper CronJob (scoped to mlops namespace)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "fangorn.fullname" . }}-mlops-reaper
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mlops-reaper
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fangorn.fullname" . }}-mlops-reaper
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mlops-reaper
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fangorn.fullname" . }}-mlops-reaper
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mlops-reaper
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fangorn.fullname" . }}-mlops-reaper
+    namespace: {{ .Values.mlops.namespace }}
+roleRef:
+  kind: Role
+  name: {{ include "fangorn.fullname" . }}-mlops-reaper
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}

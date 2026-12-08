@@ -1,0 +1,12 @@
+# The exceptions the third-party scan applies to Fangorn's build of Ollama, and
+# to no other image. What may go here, and what each entry must carry, is in
+# CONTRIBUTING.md, "Security scan".
+vulnerabilities:
+  - id: CVE-2026-78661
+    purls:
+      - pkg:golang/golang.org/x/net@v0.61.0
+    statement: >-
+      No fix available: Ollama 0.40.17, the newest release, builds its binary
+      against x/net 0.61.0, and the fix is in 0.62.0. Rebuilding Ollama means
+      building its llama.cpp backends with cgo.
+    expired_at: 2027-01-06

@@ -1,0 +1,200 @@
+{{- if .Values.entmoot.enabled }}
+{{- $config := .Values.entmoot }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fangorn.fullname" . }}-entmoot
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: entmoot
+spec:
+  {{- /* HPA (config.autoscaling.enabled) owns replicas when set; omit the
+     static field so the two controllers do not thrash the count. */}}
+  {{- if not ($config.autoscaling).enabled }}
+  replicas: {{ $config.replicaCount | default (.Values.global.replicaCount | default 1) }}
+  {{- end }}
+  {{- include "fangorn.deployStrategy" . | nindent 2 }}
+  {{- include "fangorn.minReadySeconds" . | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "fangorn.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: entmoot
+  template:
+    metadata:
+      labels:
+        {{- include "fangorn.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: entmoot
+      annotations:
+      {{- with $config.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with include "fangorn.imagePullSecrets" . }}{{ . | nindent 6 }}{{- end }}
+      # Graceful drain on consolidation eviction (#572) — finish in-flight
+      # requests before exit rather than dropping them on SIGKILL. Default 90s.
+      terminationGracePeriodSeconds: {{ $config.terminationGracePeriodSeconds | default 90 }}
+      {{- if .Values.serviceAccount.name }}
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      {{- end }}
+      {{- with $config.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "fangorn.topologySpread" (dict "root" . "component" "entmoot" "replicas" ($config.replicaCount | default (.Values.global.replicaCount | default 1))) | nindent 6 }}
+      containers:
+        - name: entmoot
+          image: {{ include "fangorn.pythonImage" (dict "root" . "config" $config) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command: {{ toYaml $config.command | nindent 12 }}
+          args: {{ include "fangorn.containerArgs" (dict "root" . "name" "entmoot" "command" $config.command "args" $config.args) | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ $config.port }}
+              protocol: TCP
+          env:
+            {{- range $key, $value := $config.env }}
+            {{- if ne $key "ENTMOOT_VALKEY_URL" }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- end }}
+            - name: ENTMOOT_VALKEY_URL
+              value: {{ include "fangorn.valkeyUrl" . | quote }}
+            {{- /* S3 endpoint override (air-gapped/local object storage).
+                   skipRegion=true: AWS_DEFAULT_REGION is emitted by the guarded
+                   block below, only when objectStorage.region is set — awsEnv
+                   would emit it unconditionally, including an empty "" that fails
+                   EntmootConfig's min_length=1. */}}
+            {{- include "fangorn.awsEnv" (dict "root" . "skipRegion" true) | nindent 12 }}
+            {{- /* Warden URL — single source (fangorn.wardenUrl) */}}
+            - name: ENTMOOT_WARDEN_URL
+              value: {{ include "fangorn.wardenUrl" . | quote }}
+            {{- /* AWS region — EntmootConfig.aws_region is required (no default).
+                 Inject it from objectStorage.region ONLY when awsCredentials is off
+                 (Pod Identity / IRSA): when awsCredentials is on, the credentials
+                 secret carries AWS_DEFAULT_REGION (below) and emitting it here too
+                 would collide (value + valueFrom) on a strategic-merge helm upgrade.
+                 Guarded on a set region: an empty "" fails min_length=1 and shadows
+                 an ambient region. */}}
+            {{- if and .Values.objectStorage.region (not (and $config.awsCredentials $config.awsCredentials.enabled)) }}
+            - name: AWS_DEFAULT_REGION
+              value: {{ .Values.objectStorage.region | quote }}
+            {{- end }}
+            {{- /* MLOps feature flag — via fangorn.mlopsEnabled so it agrees with the
+                 plane the chart actually renders (featureEnabled AND mlops.enabled)
+                 and is nil-safe when no features block is layered. */}}
+            - name: ENTMOOT_MLOPS_ENABLED
+              value: {{ if (include "fangorn.mlopsEnabled" .) }}"true"{{ else }}"false"{{ end }}
+            {{- /* CORS configuration from chart values */}}
+            {{- include "fangorn.corsEnv" . | nindent 12 }}
+            {{- /* Database DSN — passwordless plain config under IAM auth,
+                   from the service-specific secret otherwise */}}
+            {{- include "fangorn.postgresDsnEnv" (dict "root" . "var" "ENTMOOT_POSTGRES_DSN" "user" "entmoot_user" "secretName" .Values.entmoot.database.secretName) | nindent 12 }}
+            {{- /* IAM database auth (review/integ) — no-op when disabled.
+                   skipRegion: entmoot sets AWS_DEFAULT_REGION above. */}}
+            {{- include "fangorn.dbIamAuthEnv" (dict "root" . "var" "ENTMOOT_DB_IAM_AUTH" "skipRegion" true) | nindent 12 }}
+            {{- /* OTEL configuration - only if observability is enabled */}}
+            {{- if .Values.observability.enabled }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.observability.otelEndpoint | quote }}
+            {{- end }}
+            {{- include "fangorn.awsCredentialsEnv" $config.awsCredentials | nindent 12 }}
+            {{- if and $config.awsCredentials $config.awsCredentials.enabled }}
+            {{- /* EntmootConfig requires a Bedrock region (no default); the
+                 aws-credentials secret carries it. This is the ONLY region entry
+                 when awsCredentials is on — the objectStorage.region literal above
+                 is guarded off in that case, so a strategic-merge `helm upgrade`
+                 never collides a value with this valueFrom. */}}
+            - name: AWS_DEFAULT_REGION
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $config.awsCredentials.secretName }}
+                  key: AWS_DEFAULT_REGION
+                  optional: true
+            {{- end }}
+            {{- /* CA bundle for NPE/custom TLS */}}
+            {{- include "fangorn.caBundleEnv" . | nindent 12 }}
+            {{- /* OpenAI-compatible gateway env (see fangorn.openaiCompatibleEnv) */}}
+            {{- include "fangorn.openaiCompatibleEnv" . | nindent 12 }}
+            {{- with include "fangorn.releaseEnv" . }}{{ . | nindent 12 }}{{- end }}
+            {{- with include "fangorn.extraEnv" . }}{{ . | nindent 12 }}{{- end }}
+          {{- $hotReloadEnabled := and $config.hotReload $config.hotReload.enabled .Values.global.hostSourcePath }}
+          {{- $openaiCert := (include "fangorn.openaiCertEnabled" . | trim) }}
+          {{- $hasMounts := or $hotReloadEnabled (.Values.global.caBundle).secretName $openaiCert .Values.global.extraVolumeMounts }}
+          {{- if $hasMounts }}
+          volumeMounts:
+            {{- if $hotReloadEnabled }}
+            - name: source-code
+              mountPath: /app/src
+              subPath: src
+              readOnly: true
+            - name: source-code
+              mountPath: /app/packages
+              subPath: packages
+              readOnly: true
+            - name: source-code
+              mountPath: /app/pyproject.toml
+              subPath: pyproject.toml
+              readOnly: true
+            {{- end }}
+            {{- include "fangorn.caBundleVolumeMount" . | nindent 12 }}
+            {{- include "fangorn.openaiCertVolumeMount" . | nindent 12 }}
+            {{- with include "fangorn.extraVolumeMounts" . }}{{ . | nindent 12 }}{{- end }}
+          {{- end }}
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          {{- include "fangorn.preStopHook" . | nindent 10 }}
+          resources:
+            {{- toYaml $config.resources | nindent 12 }}
+      {{- $hasVolumes := or $hotReloadEnabled (.Values.global.caBundle).secretName $openaiCert .Values.global.extraVolumes }}
+      {{- if $hasVolumes }}
+      volumes:
+        {{- if $hotReloadEnabled }}
+        - name: source-code
+          hostPath:
+            path: {{ .Values.global.hostSourcePath }}
+            type: Directory
+        {{- end }}
+        {{- include "fangorn.caBundleVolume" . | nindent 8 }}
+        {{- include "fangorn.openaiCertVolume" . | nindent 8 }}
+        {{- with include "fangorn.extraVolumes" . }}{{ . | nindent 8 }}{{- end }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fangorn.fullname" . }}-entmoot
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: entmoot
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ $config.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "fangorn.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: entmoot
+{{- end }}

@@ -1,0 +1,27 @@
+[project]
+name = "fangorn-sbom"
+version = "0.0.0"
+description = "Fangorn CycloneDX SBOM generator"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [
+    {name = "Fangorn Team"},
+]
+# Pinned, not floated: the SBOM page claims byte-reproducible output for a given
+# commit, and a floating generator breaks that claim even when the inputs are
+# locked. Pinning here also means an air-gapped install resolves the toolchain
+# from the same mirror as everything else instead of reaching pypi.org.
+dependencies = [
+    "cyclonedx-bom==9.0.0",
+    "pydantic==2.14.4",
+]
+
+[project.scripts]
+fangorn-sbom = "fangorn_sbom.cli:main"
+
+[build-system]
+requires = ["setuptools >=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["fangorn_sbom*"]

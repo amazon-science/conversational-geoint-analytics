@@ -1,0 +1,63 @@
+# Predictor runtime dependencies for ml.deploy(code=...) endpoints.
+# Keep minimal — every dep adds to image pull time on cold deploys.
+# Pinned for reproducible builds.
+#
+# THESE PINS MIRROR uv.lock — every version here is the one the workspace
+# resolves for the training environment, and they must move together.
+# Two independent reasons:
+#
+#  1. Train/serve pickle skew. A model is pickled by the training Job and
+#     unpickled here at serve time. A scikit-learn minor-version skew makes the
+#     load raise InconsistentVersionWarning-then-error or silently
+#     mis-deserialize estimator internals; a numpy major skew breaks the array
+#     reconstruction underneath it. Model-backed compute
+#     (``ml.deploy(code=..., model_uri=...)``) makes this load a hard
+#     requirement rather than a nice-to-have.
+#
+#  2. The Dockerfile installs fangorn-roots-geospatial-science into this image,
+#     and it declares numpy>=2.5.5 / pandas>=3.1.1 / scipy>=1.18.1.
+#     Any pin here below those floors is not actually the served version — pip
+#     silently upgrades it during the science-library step, which is how this
+#     image once shipped numpy 2.5.2 against a pyarrow/pandas built for numpy
+#     1.x and failed to even ``import pandas``. The Dockerfile now passes this
+#     file as a constraint to that step so a future drift fails the build
+#     instead of shipping a broken image.
+
+# KServe model server framework. Matches roots-mlops-training (kserve==0.21.0) so the
+# serving runtime and the control-plane client are the same library.
+kserve==0.21.0
+
+# kserve's model server stack, which it leaves unpinned. Every predict passes
+# through FastAPI's built-in telemetry, which calls the OpenTelemetry logs API:
+# opentelemetry-api 1.46.0 changed that call's signature and every request then
+# raised a TypeError inside FastAPI (HTTP 500, pod healthy). Pinned to uv.lock
+# like everything else here; test_the_serving_stack_is_pinned in
+# packages/roots/mlops/tests/predictor/test_image_pins.py keeps them pinned.
+fastapi==0.165.0
+opentelemetry-api==1.46.1
+
+# Scientific Python stack (covers FFT, KDE, scoring, transforms).
+# kserve 0.21.0 declares pandas<3.0.0; the workspace overrides that bound in
+# the root pyproject.toml for the same reason we override it in the Dockerfile
+# (see overrides.txt) — pandas 3.x works, the cap is conservative.
+numpy==2.5.5
+scipy==1.18.1
+pandas==3.1.2
+scikit-learn==1.6.1
+h3==4.5.1
+pyarrow==26.0.1
+
+# AWS S3 access (fallback source download if KServe init container unavailable,
+# and artifact download for model-backed compute deployments)
+boto3==1.43.117
+
+# Model-backed compute (ml.deploy(code=..., model_uri=...)): the harness reads
+# MLmodel yaml to locate the pickled model, then unpickles it without mlflow —
+# this image intentionally has no mlflow (see the guard in
+# fangorn/roots/mlops/training/validation.py). cloudpickle must be IMPORTABLE for the load to
+# work: the training path logs with SERIALIZATION_FORMAT_CLOUDPICKLE, which
+# embeds by-value any class defined in the training script (e.g. a feature
+# engineering transformer), and reconstructing those needs cloudpickle's
+# reducers registered.
+cloudpickle==3.1.3
+PyYAML==6.0.4

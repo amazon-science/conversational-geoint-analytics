@@ -1,0 +1,13 @@
+{
+  "//": "Type-checking gate for `npm run typecheck` (and CI). Extends the base tsconfig but narrows the surface to production source",
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "node_modules",
+    "__tests__",
+    "__mocks__",
+    "tests",
+    "test-components.tsx",
+    "**/*.test.ts",
+    "**/*.test.tsx"
+  ]
+}

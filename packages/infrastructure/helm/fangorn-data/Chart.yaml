@@ -1,0 +1,22 @@
+# Fangorn local data services Helm chart
+# Local k3s only: the platform PostgreSQL (a CloudNativePG Cluster) and Valkey
+# (a valkey-operator ValkeyCluster), with the Secrets, alias Services and
+# NetworkPolicy around them. The operators run the workloads; this chart only
+# declares them. AWS uses Aurora and ElastiCache instead. Object storage is real
+# AWS S3 in every environment, local included.
+
+apiVersion: v2
+name: fangorn-data
+description: Local data services for Fangorn (PostgreSQL via CloudNativePG, Valkey via valkey-operator)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+
+keywords:
+  - development
+  - postgresql
+  - valkey
+  - local
+
+maintainers:
+  - name: Fangorn Team

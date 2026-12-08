@@ -1,0 +1,1294 @@
+# Fangorn Helm Chart - Base Values
+#
+# This file defines the schema and defaults. For deployment, use:
+# - clusters/local/values.yaml for local development
+# - clusters/{env}/platform.yaml for AWS environments (inline in HelmRelease)
+#
+# Required values (must be provided via -f values file):
+# - database.host or database.secretName
+# - objectStorage.bucket
+# - externalAuth.* (provider-specific config)
+
+# =============================================================================
+# Global Settings
+# =============================================================================
+global:
+  imagePullPolicy: IfNotPresent
+  logLevel: INFO
+  imageTag: "latest"
+  # Default replica count for platform services. Override per-environment.
+  replicaCount: 1
+  # First-party image repositories and tags. An empty repository is
+  # <imageRegistry>-<python|predictor|ui> when imageRegistry is set, else each
+  # service's own image.repository.
+  # Tags: service-specific > imageTag > Chart.AppVersion > "latest"
+  pythonRepository: ""
+  pythonImageTag: ""
+  predictorRepository: ""
+  predictorImageTag: ""
+  uiRepository: ""
+  uiImageTag: ""
+  # Registry prefix: third-party images are pulled from <imageRegistry>/<upstream
+  # path>, and first-party ones from <imageRegistry>-<name> unless their
+  # repository is set. Empty = public registries.
+  # Example: "123456.dkr.ecr.us-east-1.amazonaws.com/fangorn-prod"
+  imageRegistry: ""
+  # Host path for hot reload (set via --set for local dev)
+  hostSourcePath: ""
+  # The commit this deploy came from, as FANGORN_RELEASE on the containers that
+  # run Fangorn's images; roots-mlops-training passes it to the training Jobs and
+  # predictors it creates. helm-deploy-fangorn.sh sets it (CI: CI_COMMIT_SHA;
+  # elsewhere git, with -dirty for uncommitted changes). Empty sets nothing.
+  release: ""
+
+  # Seconds a server the chart starts keeps an idle connection open: each uvicorn
+  # command gets it as --timeout-keep-alive (no args list sets it) and the
+  # standalone UI's Next.js server as KEEP_ALIVE_TIMEOUT (hot reload keeps Node's
+  # default). Must exceed the gateway chart's largest upstream
+  # connectionIdleTimeout (300s): a server that closes an idle connection first
+  # lets Envoy send a request down it, and the client sees an intermittent 503 UC.
+  serverKeepAliveSeconds: 305
+
+  # Graceful shutdown — coordinates pod termination with Envoy EDS propagation.
+  # preStop sleep keeps the pod alive after K8s removes it from EndpointSlice,
+  # giving Envoy time to stop routing traffic. minReadySeconds prevents the old
+  # pod from being killed until the new one has served successfully for N seconds.
+  gracefulShutdown:
+    enabled: true
+    preStopSleepSeconds: 5
+    minReadySeconds: 10
+
+  # CA bundle for NPE/custom TLS termination (airgapped environments).
+  # When secretName is set, the CA PEM is mounted into all pods and
+  # SSL_CERT_FILE, REQUESTS_CA_BUNDLE, AWS_CA_BUNDLE, NODE_EXTRA_CA_CERTS
+  # are set to the mount path. The secret must contain a key matching `key`.
+  # Declare it in the certs manifest (config/deployments/<spec>-certs.yaml) so the
+  # deploy materializes it immutably each run — not a hand-made `kubectl create
+  # secret`. See docs/deployment/bring-your-own-connector.md.
+  caBundle:
+    secretName: ""
+    key: ca.pem
+    mountPath: /etc/ssl/certs/npe-ca.pem
+
+  # Passed through to every pod this chart renders, init containers and Spark
+  # pods included; the chart-owned ServiceAccounts carry the pull secrets too.
+  # Empty adds nothing. See "Pod settings for every workload" in
+  # docs/deployment/configuration-reference.md, with the exceptions and the
+  # credential_process recipe.
+  imagePullSecrets: []
+  # EnvVar objects, after the chart's own. Don't repeat a name the chart sets.
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+
+# =============================================================================
+# Karpenter
+# =============================================================================
+# NodePools managed alongside the platform chart so they stay versioned with the
+# services that target them. Gated by `enabled` — local k3s does not install the
+# Karpenter CRDs and will skip rendering.
+#
+# Pod-side scheduling hints (karpenter.sh/do-not-disrupt, topology spread, etc.)
+# are set per-service via `podAnnotations` on each deployment's values block.
+karpenter:
+  enabled: false
+  nodePools:
+    memory-optimized:
+      enabled: true
+      expireAfter: "336h"
+      disruption:
+        consolidationPolicy: WhenEmptyOrUnderutilized
+        consolidateAfter: "30s"
+        budgets:
+          - nodes: "10%"
+      nodeClassRef:
+        group: eks.amazonaws.com
+        kind: NodeClass
+        name: default
+      requirements:
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand"]
+        - key: eks.amazonaws.com/instance-category
+          operator: In
+          values: ["r", "m"]
+        - key: eks.amazonaws.com/instance-generation
+          operator: Gt
+          values: ["4"]
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+        - key: kubernetes.io/os
+          operator: In
+          values: ["linux"]
+
+# =============================================================================
+# Service Account
+# =============================================================================
+serviceAccount:
+  # The ServiceAccount the platform pods run as. create: false leaves it, and
+  # the two accounts in mlops.namespace, to something outside the chart.
+  create: true
+  name: fangorn-platform
+  annotations: {}
+
+# =============================================================================
+# External Auth
+# =============================================================================
+externalAuth:
+  # Provider: "keycloak" or "cognito"
+  provider: keycloak
+
+  keycloak:
+    # Where the pods reach Keycloak.
+    url: ""
+    # Where the browser reaches it, and so the issuer its tokens carry, without
+    # /realms/<realm>. Empty means url.
+    issuerUrl: ""
+    realm: fangorn
+    clientId: ""
+    machineClientId: ""
+    # Where the UI's server reaches it, when that is neither of the above.
+    internalUrl: ""
+
+  cognito:
+    region: ""
+    userPoolId: ""
+    clientId: ""
+    machineClientId: ""  # Machine client for server registration (client credentials flow)
+    domain: ""
+    # Expected JWT issuer. Set from SSM (auth stack) so the DNS suffix is
+    # partition-correct; when empty, warden and the UI derive it as
+    # https://cognito-idp.{region}.amazonaws.com/{userPoolId} — correct only in
+    # the standard aws partition (not aws-cn / aws-us-gov).
+    issuer: ""
+
+# =============================================================================
+# CORS
+# =============================================================================
+cors:
+  externalOrigin: ""
+  additionalOrigins: ""
+  allowAll: false
+
+# =============================================================================
+# Database
+# =============================================================================
+database:
+  # RDS Proxy topology. When true the per-service DB credentials are synced by
+  # ExternalSecrets and db-init must NOT generate them (generating one rewrites
+  # the database user out from under the proxy); when false db-init owns and
+  # generates them, as in local/lite.
+  proxyEnabled: false
+  # Superuser secret for db-init job (creates schemas and users)
+  superuserSecretName: ""
+  # Connection details (used for db-init job)
+  host: ""
+  # Direct Aurora endpoint (bypasses RDS Proxy). Used for users not registered
+  # in the proxy (mlflow_user). Falls back to host if empty.
+  directHost: ""
+  port: 5432
+  name: ""
+  # SSL mode for service DSNs (empty = no SSL, "require" = TLS required)
+  # Set to "require" when using RDS Proxy (which enforces TLS)
+  sslMode: ""
+  # IAM database auth toggle. When true, every component authenticates to
+  # PostgreSQL with a per-connection IAM token (via Pod Identity) and no
+  # password exists anywhere: service DSNs are passwordless plain config, the
+  # Postgres login roles are rds_iam members with no password, and db-init logs
+  # in as the master user with a token too.
+  # Off (default) → password auth, byte-for-byte as before. On in review/integ.
+  iamAuth: false
+  # AWS region for minting IAM auth tokens (only used when iamAuth is true).
+  region: ""
+  # Aurora master user. db-init connects as this user to run the bootstrap SQL.
+  adminUser: "fangorn_admin"
+
+# =============================================================================
+# Database Init Job
+# =============================================================================
+dbInit:
+  enabled: false
+  # Platform Python image (boto3, psycopg2, heartwood) for the IAM-auth
+  # bootstrap init container. Resolved like every other Python workload:
+  # global.pythonRepository / global.pythonImageTag win when set.
+  image:
+    repository: fangorn-python
+    tag: ""
+  # These three tags are the ship tags of Fangorn's kubectl / postgres / dbmate
+  # rebuilds (KUBECTL_VERSION / POSTGRES_VERSION / DBMATE_VERSION in
+  # operator-versions.env plus a hash of the build inputs, image_ship_tag in
+  # scripts/_manifest-lib.sh), kept in step by scripts/sync-derived-versions.py
+  # (a Renovate postUpgradeTask; --check gates CI). helm-deploy-fangorn.sh also
+  # --sets them: the ship tags on AWS, the upstream tags on a local k3s.
+  kubectlTag: "1.37.2-fangorn.ce185aa7f6f0"
+  postgresTag: "17-alpine-fangorn.8da02534d20a"
+  dbmateTag: "2.38.2-fangorn.de68f21fdd7f"
+
+# =============================================================================
+# Object Storage
+# =============================================================================
+objectStorage:
+  # Empty endpoint = real AWS S3 (credentials via Pod Identity)
+  # Set an http:// or https:// URL for custom S3-compatible storage. DuckDB
+  # derives its TLS setting from this scheme and always verifies certificates.
+  endpoint: ""
+  bucket: ""
+  region: ""
+  # No credential keys here: AWS envs use Pod Identity and local dev mounts the
+  # aws-credentials secret (<service>.awsCredentials).
+  # Workspace-scoped reads (xylem and every roots server). readerRoleArn is the
+  # workspace reader role CDK creates — the platform role assumes it per workspace
+  # with session tags, so a session can read only that workspace's keys. AWS
+  # deploys set it from SSM. Empty renders no env: local k3s, unless a developer
+  # configures a dev reader role.
+  # scopedCredentials switches the readers onto it (default off).
+  # allowLocalCredentials lets the flag be on with no role, reading with the
+  # pod's own credentials; only clusters/local sets it.
+  readerRoleArn: ""
+  scopedCredentials: false
+  allowLocalCredentials: false
+
+# =============================================================================
+# Iceberg Storage — global toggle for all Roots MCP servers
+# =============================================================================
+# When enabled, injects ROOTS_{TYPE}_ICEBERG_CATALOG_URI (from secret) and
+# ROOTS_{TYPE}_ICEBERG_WAREHOUSE (derived from objectStorage.bucket) into
+# every MCP server pod. StorageFactory selects IcebergStorage when both are set.
+icebergStorage:
+  enabled: false
+  secretName: ""
+  secretKey: POSTGRES_DSN
+
+# =============================================================================
+# Observability
+# =============================================================================
+observability:
+  enabled: false
+  otelEndpoint: ""
+
+observabilityNamespace: fangorn-observability
+
+# =============================================================================
+# Warden - Authorization Service
+# =============================================================================
+warden:
+  enabled: true
+  image:
+    repository: fangorn-python
+    tag: ""
+  command: ["uvicorn"]
+  args:
+    - "fangorn.warden.api.main:create_app"
+    - "--factory"
+    - "--host"
+    - "0.0.0.0"
+    - "--port"
+    - "8010"
+    # Finish in-flight requests on SIGTERM (consolidation drain) instead of
+    # dropping them; kept just under the pod's 90s terminationGracePeriodSeconds.
+    - "--timeout-graceful-shutdown"
+    - "85"
+  port: 8010
+  database:
+    secretName: warden-db-credentials
+  env:
+    WARDEN_DEBUG: "false"
+    WARDEN_HOST: "0.0.0.0"
+    WARDEN_PORT: "8010"
+    # Empty = local-dev default: OAuth tokens are stored plaintext (no KMS key
+    # on k3s). Deployed environments override this via values.yaml.tpl, which
+    # injects the CDK-provisioned KMS key ARN and sets
+    # WARDEN_REQUIRE_TOKEN_ENCRYPTION=true so a missing key fails closed at
+    # startup instead of silently writing plaintext tokens.
+    WARDEN_TOKEN_ENCRYPTION_KEY_ARN: ""
+    OTEL_SERVICE_NAME: warden
+  # Service-token vending via Kubernetes TokenReview. When enabled, Warden
+  # exposes POST /token/service so in-cluster services (Entmoot worker, script
+  # scheduler) obtain an execution token by presenting their projected
+  # ServiceAccount token — no IdP client secret distributed to those workloads.
+  # Requires the warden-tokenreview ClusterRoleBinding (system:auth-delegator),
+  # rendered by warden-rbac.yaml when enabled. Disabled by default; enabled in
+  # environments that run the scheduler (e.g. local overlay).
+  serviceToken:
+    enabled: false
+    audience: warden
+    # Defaults to dedicated entmoot-worker and script-scheduler ServiceAccounts.
+    # Each account is also restricted to its single accountScopes capability.
+    # Override both maps together when adding another workload identity.
+    # allowedAccounts: []
+    # accountScopes: {}
+  hotReload:
+    enabled: false
+  # See #437 — requests=limits across the chart on EKS.
+  resources:
+    requests:
+      memory: "512Mi"
+      cpu: "500m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+
+# =============================================================================
+# Xylem - Data Transport Layer
+# =============================================================================
+xylem:
+  enabled: true
+  image:
+    repository: fangorn-python
+    tag: ""
+  command: ["uvicorn"]
+  args:
+    - "fangorn.xylem.api.rest.main:create_app"
+    - "--factory"
+    - "--host"
+    - "0.0.0.0"
+    - "--port"
+    - "8000"
+    # Finish in-flight requests (incl. Iceberg/S3 dataset writes) on SIGTERM
+    # (consolidation drain) instead of dropping them → avoids POST /datasets 500
+    # when a write lands on a draining pod. Under the 90s pod grace.
+    - "--timeout-graceful-shutdown"
+    - "85"
+  # uvicorn worker processes, appended to args as --workers. This is the only
+  # place to set it: a render whose args pass --workers fails. A cluster sizes
+  # Xylem here rather than copying args, so the flags above reach it.
+  workers: 1
+  port: 8000
+  database:
+    secretName: xylem-db-credentials
+  env:
+    XYLEM_DEBUG: "false"
+    XYLEM_METADATA_STORE_TYPE: postgres
+    OTEL_SERVICE_NAME: xylem
+    XYLEM_DUCKDB_POOL_SIZE: "6"
+    XYLEM_DUCKDB_THREAD_LIMIT: "2"
+    XYLEM_DUCKDB_MEMORY_LIMIT_GB: "1"
+  hotReload:
+    enabled: false
+  # See #437 — requests=limits across the chart on EKS.
+  resources:
+    requests:
+      memory: "8Gi"
+      cpu: "4000m"
+    limits:
+      memory: "8Gi"
+      cpu: "4000m"
+
+# =============================================================================
+# Entmoot - Agent Orchestration
+# =============================================================================
+entmoot:
+  enabled: true
+  image:
+    repository: fangorn-python
+    tag: ""
+  command: ["uvicorn"]
+  args:
+    - "fangorn.entmoot.api.main:create_app"
+    - "--factory"
+    - "--host"
+    - "0.0.0.0"
+    - "--port"
+    - "8020"
+    # Finish in-flight requests on SIGTERM (consolidation drain) instead of
+    # dropping them; kept just under the pod's 90s terminationGracePeriodSeconds.
+    - "--timeout-graceful-shutdown"
+    - "85"
+  port: 8020
+  database:
+    secretName: entmoot-db-credentials
+  env:
+    ENTMOOT_DEBUG: "false"
+    ENTMOOT_HOST: "0.0.0.0"
+    ENTMOOT_PORT: "8020"
+    ENTMOOT_XYLEM_URL: http://fangorn-xylem:8000
+    ENTMOOT_VALKEY_POOL_SIZE: "200"
+    ENTMOOT_SANDBOX_TIMEOUT_MS: "1200000"
+    OTEL_SERVICE_NAME: entmoot
+  # AWS credentials configuration:
+  # - AWS with Pod Identity: Set enabled=false, credentials injected by Pod Identity Agent
+  # - Local dev: Set enabled=true, run `make aws-secret` to create secret from .env
+  # - On-prem without AWS: Disable or use alternative LLM provider
+  awsCredentials:
+    enabled: false
+    secretName: aws-credentials
+  hotReload:
+    enabled: false
+  # See #437 — requests=limits across the chart on EKS.
+  resources:
+    requests:
+      memory: "1Gi"
+      cpu: "500m"
+    limits:
+      memory: "1Gi"
+      cpu: "500m"
+  # OpenAI-compatible LLM gateway wiring for the entmoot API + worker.
+  #
+  # Activates the openai_compatible provider adapter so the agent can route to
+  # an OpenAI-spec gateway (a LiteLLM proxy, an external sanctioned gateway)
+  # instead of Bedrock, via the platform LLM policy. The adapter is inert unless
+  # a base URL is resolved, so leaving this block at its defaults with
+  # litellm.enabled=false emits no ENTMOOT_OPENAI_* env — a Bedrock-only deploy
+  # is unchanged. (Rendered by fangorn.openaiCompatibleEnv in _helpers.tpl.)
+  openaiCompatible:
+    # Explicit external gateway base URL (OpenAI v1 root). When set it wins over
+    # the in-cluster LiteLLM proxy. Empty → fall back to litellm.enabled.
+    baseUrl: ""
+    # Explicit model ids the gateway serves. When non-empty, discovery
+    # advertises exactly these and skips /models listing.
+    modelIds: []
+    # Max tokens per response. Empty defers to the code default
+    # (EntmootConfig.openai_max_tokens in src/entmoot/fangorn/entmoot/config.py), sized
+    # for smaller self-hosted models — set here to override per gateway model.
+    maxTokens: ""
+    # Bearer API key sourced from a secret (never inlined). Optional: a purely
+    # mTLS/PKI gateway leaves name empty.
+    apiKeySecret:
+      name: ""
+      key: "api-key"
+    # PKI client certificate (the NPE identity for mutual-TLS to the gateway),
+    # mounted read-only from a secret. Leave name empty for a bearer-key-only
+    # gateway. Paths are derived from mountPath + the cert/key keys. Declare the
+    # secret in the certs manifest (config/deployments/<spec>-certs.yaml,
+    # clientCerts[] — materialize-certs.sh) rather than a hand-made
+    # `kubectl create secret`; see docs/deployment/bring-your-own-connector.md.
+    # To trust a gateway presenting a PRIVATE-PKI server certificate, use
+    # global.caBundle instead of a per-gateway CA key: the adapter's TLS verify
+    # already falls back to the system trust store, and global.caBundle is what
+    # points that store at a private CA (SSL_CERT_FILE etc.) — there is no
+    # separate per-connector CA path for materialize-certs.sh to populate.
+    clientCertSecret:
+      name: ""
+      mountPath: /etc/entmoot/openai-certs
+      certKey: tls.crt
+      keyKey: tls.key
+
+# =============================================================================
+# Entmoot Worker — Background Agent Execution
+# =============================================================================
+# Pre-warmed worker pods that consume agent jobs from Redis Streams.
+# Workers share all entmoot config (DB, Redis, Bedrock, Xylem).
+entmootWorker:
+  enabled: true
+  replicaCount: 2
+  concurrency: 8
+  # Max PostgreSQL connections per worker pod (ENTMOOT_DB_WORKER_POOL_SIZE).
+  # Unset derives it from concurrency (× 2 + 2 = 18 at 8); a value below
+  # concurrency + 2 fails worker startup.
+  # dbPoolSize: 18
+  # No karpenter.sh/do-not-disrupt: it pinned the node forever and blocked
+  # consolidation. A PodDisruptionBudget (maxUnavailable: 1) + the 180s
+  # terminationGracePeriodSeconds below let Karpenter drain a worker's node for
+  # consolidation while an in-flight job finishes and the other replica stays up.
+  image:
+    repository: fangorn-python
+    tag: ""
+  command: ["entmoot-worker"]
+  args: []
+  # See #437 — requests=limits across the chart on EKS.
+  resources:
+    requests:
+      memory: "2Gi"
+      cpu: "2000m"
+    limits:
+      memory: "2Gi"
+      cpu: "2000m"
+
+# =============================================================================
+# LiteLLM — in-cluster OpenAI-compatible proxy (optional)
+# =============================================================================
+# Fronts the environment's sanctioned model behind the OpenAI chat-completions
+# API so Entmoot's openai_compatible adapter can route the agent to it (see
+# litellm.yaml and entmoot.openaiCompatible above). Disabled by default: a
+# Bedrock-only deploy renders none of the LiteLLM resources and emits no
+# ENTMOOT_OPENAI_* env.
+litellm:
+  enabled: false
+  port: 4000
+  replicaCount: 1
+  image:
+    registry: ghcr.io
+    repository: berriai/litellm
+    tag: "v1.112.2-fangorn.c0ad0b2f0d8c"
+    # A third-party image sets its own policy rather than following
+    # global.imagePullPolicy, which is Never where the platform's own images
+    # are built on the node.
+    pullPolicy: IfNotPresent
+  # Verbatim LiteLLM proxy config.yaml (model_list + optional litellm_settings).
+  # REQUIRED when enabled — the template fails on an empty config.
+  #   config: |
+  #     model_list:
+  #       - model_name: my-model
+  #         litellm_params:
+  #           model: openai/my-model
+  #           api_base: https://llm.example.internal/v1
+  #     litellm_settings:
+  #       drop_params: true
+  #       callbacks: ["otel"]
+  config: ""
+  # Proxy master key + model-backend credentials from a secret. keys maps a
+  # secret key to the env var LiteLLM reads.
+  envFromSecret:
+    name: ""
+    keys: []
+    # - { env: LITELLM_MASTER_KEY, key: master-key }
+    # - { env: OPENAI_API_KEY, key: upstream-api-key, optional: true }
+  # Extra plain env for the proxy container.
+  env: {}
+  # Extra egress NetworkPolicy rules. The default egress permits only DNS and
+  # TCP/443, so an in-cluster or non-443 backend MUST add a rule for its port or
+  # every inference call is silently dropped.
+  extraEgress: []
+  # LiteLLM >= 1.106 is OOMKilled at 512Mi and >= 1.112 at 1Gi during proxy
+  # startup, and 250m CPU cannot finish startup inside the 305s startup-probe
+  # budget. Requests equal limits (fixed-replica resource contract,
+  # test_resource_contract.py).
+  resources:
+    requests:
+      memory: "2Gi"
+      cpu: "500m"
+    limits:
+      memory: "2Gi"
+      cpu: "500m"
+
+# =============================================================================
+# Ollama — in-cluster self-hosted model server (optional)
+# =============================================================================
+# Serves a small, CPU-friendly, tool-capable model (default llama3.2:3b)
+# behind an OpenAI-compatible API. LiteLLM (above) proxies it so Entmoot's
+# openai_compatible adapter can route the agent to a real self-hosted model
+# (see ollama.yaml). Disabled by default — a Bedrock-only deploy renders none of
+# the Ollama resources. Review enables it (with LiteLLM) so the
+# openai_compatible path is exercised against a real model; local is opt-in
+# (see docs/deployment/local-development.md). The image carries no
+# weights: the model is pulled at pod start, so first boot needs egress to
+# Ollama's registry (the template's NetworkPolicy permits 443).
+ollama:
+  enabled: false
+  # Ollama's OpenAI-compatible API port; LiteLLM points its model_list api_base
+  # at http://<fullname>-ollama:<port>/v1. Keep in sync with litellm.config.
+  port: 11434
+  # Model tag to serve, pulled via `ollama pull` at startup. Must be a
+  # tool-capable tag: Entmoot's probe forces a tool call, so Ollama 400s a
+  # non-tool model. llama3.2:3b is tool-capable and CPU-only.
+  model: "llama3.2:3b"
+  image:
+    registry: docker.io
+    repository: ollama/ollama
+    tag: "0.40.21-fangorn.afb9580b933f"
+    # A third-party image sets its own policy rather than following
+    # global.imagePullPolicy, which is Never where the platform's own images
+    # are built on the node.
+    pullPolicy: IfNotPresent
+  # Weights live on an emptyDir (a restart re-pulls); sized above the model.
+  modelStorageSize: "8Gi"
+  # Extra plain env for the server container.
+  env: {}
+  # Extra egress NetworkPolicy rules (beyond DNS + 443 for the registry pull).
+  extraEgress: []
+  resources:
+    requests:
+      memory: "4Gi"
+      cpu: "1000m"
+    limits:
+      memory: "6Gi"
+      cpu: "2000m"
+
+# =============================================================================
+# Plan Scheduler — Scheduled Plan Execution
+# =============================================================================
+# CronJob that runs every 60 seconds to evaluate plan cron schedules.
+# Reads plans from xylem, checks cron expressions, and submits due
+# plans to the Valkey job stream for worker execution. Disabled by default;
+# enabled per-environment (local overlay enables it for dev).
+scriptScheduler:
+  enabled: false
+  # 128Mi requests / 256Mi limits — the scheduler imports the heartwood +
+  # OTEL/grpc stack at startup, which peaks above a 128Mi limit and gets
+  # OOM-killed before the first tick (exitCode 137). #437 requests=limits is
+  # relaxed here because this is a short-lived Job, not a steady-state pod —
+  # but the requests:limits gap still honors the 2.0x skew bound
+  # (test_resource_skew): memory 128/256 = 2.0x, cpu 125/250 = 2.0x.
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "125m"
+    limits:
+      memory: "256Mi"
+      cpu: "250m"
+
+# =============================================================================
+# Capabilities Worker — roots-mlops-capabilities database config
+# =============================================================================
+# Non-toggled top-level config for the roots-mlops-capabilities Postgres secret.
+# The server itself lives under roots.capabilities.servers; this block only
+# feeds the db-init job's credential provisioning flow.
+capabilitiesWorker:
+  database:
+    secretName: capabilities-db-credentials
+
+# =============================================================================
+# Roots MCP Servers - Data-Driven Configuration
+# =============================================================================
+# This section organizes MCP servers by type with a servers list for each.
+# Each server type has optional defaults and a list of server instances.
+# Server instances require: name, env
+# Optional: enabled, displayName, routePath, port, waitTimeout, resources, register
+#
+# IMPORTANT: External integrations (ESRI, OGC) are defined per-environment in
+# clusters/local/values.yaml and clusters/{env}/platform.yaml, NOT here.
+# Only internal services (geospatial, analytics) belong in base values.
+#
+# See design doc for full schema: .kiro/specs/helm-mcp-data-driven/design.md
+#
+# Enablement is NOT controlled here. Whether a server actually renders to a
+# Deployment / Service / server-registry ConfigMap entry is gated by
+# packages/infrastructure/config/components.yaml (passed via `-f`). This file
+# only defines HOW each server runs (image, env, resources) when enabled.
+# =============================================================================
+roots:
+  # ---------------------------------------------------------------------------
+  # Pod annotation defaults by server type
+  # ---------------------------------------------------------------------------
+  # Applied by the `fangorn.mcpServer` helper to every server of the matching
+  # type. Survives list replacement when clusters override `roots.<type>.servers`.
+  #
+  # Merge precedence (highest wins): server.podAnnotations > defaults.podAnnotations
+  #   > podAnnotationsByType[type] > {}. Clusters that need different annotations
+  #   override this map — clusters that are fine with the base get it for free.
+  #
+  # NOTE: geospatial/analytics/kserve previously carried
+  # `karpenter.sh/do-not-disrupt: "true"` to avoid consolidation-driven restarts
+  # of long-startup DuckDB/Python workers. That annotation PINS the node forever
+  # — Karpenter can never consolidate it — which is a primary reason review envs
+  # accumulated nodes they could never reclaim. Replaced by PodDisruptionBudgets
+  # (templates/pdb.yaml, maxUnavailable: 1) + the global gracefulShutdown
+  # (preStop drain + minReadySeconds): Karpenter may now drain these nodes for
+  # consolidation, but only one replica of a service goes down at a time and the
+  # drain is graceful. Leave this map empty unless a server genuinely needs a
+  # pod annotation.
+  podAnnotationsByType: {}
+
+  # ---------------------------------------------------------------------------
+  # ESRI ArcGIS MCP Servers (External Integration)
+  # ---------------------------------------------------------------------------
+  # External integrations are defined per-environment, not in base values.
+  # See clusters/local/values.yaml or clusters/{env}/platform.yaml
+  #
+  # `defaults.resources` is set here so per-env overlays inherit a baseline
+  # without redefining every server entry. Helm replaces lists wholesale, so
+  # a per-env `roots.esri.servers: [...]` would otherwise drop any resources
+  # configured at chart level (review2 BestEffort cascade, 2026-06-11; #437).
+  esri:
+    defaults:
+      # 512Mi minimum: ESRI feature service discovery + GeoJSON parse on
+      # large layers OOMs at 256Mi. See OGC notes below — same shape.
+      resources:
+        requests:
+          memory: "512Mi"
+          cpu: "250m"
+        limits:
+          memory: "512Mi"
+          cpu: "250m"
+    servers: []
+
+  # ---------------------------------------------------------------------------
+  # OGC WFS/WMS MCP Servers (External Integration)
+  # ---------------------------------------------------------------------------
+  # External integrations are defined per-environment, not in base values.
+  # See clusters/local/values.yaml or clusters/{env}/platform.yaml
+  #
+  # See esri above for why defaults.resources lives here.
+  ogc:
+    defaults:
+      # 512Mi minimum: WFS GetFeature responses for continental-scale layers
+      # (e.g. USGS govunits Minor_Civil_Division across CONUS) push the
+      # GeoJSON parse past 256Mi (review1 OOMKill, 2026-06-11). Python+
+      # pyarrow+DuckDB resident set is already ~150Mi before any payload.
+      resources:
+        requests:
+          memory: "512Mi"
+          cpu: "250m"
+        limits:
+          memory: "512Mi"
+          cpu: "250m"
+    servers: []
+
+  # ---------------------------------------------------------------------------
+  # Geospatial Analytics MCP Server (Internal)
+  # ---------------------------------------------------------------------------
+  geospatial:
+    servers:
+      - name: roots-geospatial-geoprocessing
+        displayName: "Geospatial Analytics"
+        routePath: geospatial
+        port: 8000
+        waitTimeout: 30
+        env:
+          ROOTS_GEOSPATIAL_SERVER_NAME: roots-geospatial-geoprocessing
+          ROOTS_GEOSPATIAL_HOST: "0.0.0.0"
+          ROOTS_GEOSPATIAL_PORT: "8000"
+          ROOTS_GEOSPATIAL_S3_PREFIX: xylem
+          OTEL_SERVICE_NAME: roots-geospatial-geoprocessing
+        # See #437 — requests=limits across the chart on EKS.
+        resources:
+          requests:
+            memory: "4Gi"
+            cpu: "2000m"
+          limits:
+            memory: "4Gi"
+            cpu: "2000m"
+
+  # ---------------------------------------------------------------------------
+  # Analytics MCP Server (Internal)
+  # ---------------------------------------------------------------------------
+  analytics:
+    defaults:
+      # Resources are defined here (not per-server) so that per-environment
+      # values files can override via defaults.resources without redefining
+      # the entire server entry (server-level resources take precedence over
+      # defaults — see fangorn.mcpServer in _helpers.tpl).
+      # See #437 — requests=limits across the chart on EKS.
+      resources:
+        requests:
+          memory: "8Gi"
+          cpu: "2000m"
+        limits:
+          memory: "8Gi"
+          cpu: "2000m"
+    servers:
+      - name: roots-platform-analytics
+        displayName: "Analytics"
+        routePath: analytics
+        port: 8000
+        waitTimeout: 30
+        env:
+          ROOTS_ANALYTICS_SERVER_NAME: roots-platform-analytics
+          ROOTS_ANALYTICS_HOST: "0.0.0.0"
+          ROOTS_ANALYTICS_PORT: "8000"
+          ROOTS_ANALYTICS_S3_PREFIX: xylem
+          ROOTS_ANALYTICS_DUCKDB_POOL_SIZE: "3"
+          ROOTS_ANALYTICS_DUCKDB_THREAD_LIMIT: "2"
+          ROOTS_ANALYTICS_DUCKDB_MEMORY_LIMIT_GB: "2"
+          OTEL_SERVICE_NAME: roots-platform-analytics
+
+  # ---------------------------------------------------------------------------
+  # Location MCP Server (Internal - Amazon Location Service)
+  # ---------------------------------------------------------------------------
+  location:
+    servers:
+      - name: roots-geospatial-location
+        displayName: "Location"
+        routePath: location
+        port: 8000
+        waitTimeout: 30
+        env:
+          ROOTS_LOCATION_SERVER_NAME: roots-geospatial-location
+          ROOTS_LOCATION_HOST: "0.0.0.0"
+          ROOTS_LOCATION_PORT: "8000"
+          ROOTS_LOCATION_S3_PREFIX: xylem
+          OTEL_SERVICE_NAME: roots-geospatial-location
+        # See #437 — requests=limits on EKS. 512Mi minimum: Python+
+        # pyarrow+DuckDB resident set OOMs at 256Mi under any real load.
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "250m"
+
+
+
+  # ---------------------------------------------------------------------------
+  # Text Analysis MCP Server (External - Amazon Textract)
+  # ---------------------------------------------------------------------------
+  textAnalysis:
+    defaults:
+      # Resources live here, not per-server, so a per-environment values file
+      # can redefine servers[] (a Helm list is replaced wholesale, not merged)
+      # without silently dropping them — server-level resources still win
+      # where an environment sets them. See fangorn.mcpServer in _helpers.tpl.
+      #
+      # requests=limits: on EKS a pod without both set lands in the BestEffort
+      # QoS class and is evicted first under node pressure.
+      #
+      # 512Mi floor: the resident set OOMs at 256Mi once a document's blocks
+      # are materialized into a GeoDataFrame. This number and the
+      # GetDocumentAnalysis drain ceilings are two halves of one budget —
+      # ROOTS_TEXT_ANALYSIS_MAX_RESULT_PAGES / _MAX_RESULT_BLOCKS (200 pages,
+      # 200k blocks) bound what the handler can accumulate (_MAX_RESULT_BLOCKS
+      # also bounds an AnalyzeDocument call across its pages), and 512Mi is what
+      # holds it, so raising either means moving the other. The same goes for
+      # ROOTS_TEXT_ANALYSIS_MAX_SOURCE_DOCUMENT_BYTES (25 MiB): AnalyzeDocument
+      # holds the source document plus a copy of every split page (~2.5x the
+      # file in a probe with a 31 MiB PDF). No DuckDB here:
+      # fangorn.roots.core.storage only imports it on the parquet *read* path, which this
+      # worker never takes.
+      resources:
+        requests:
+          memory: "512Mi"
+          cpu: "250m"
+        limits:
+          memory: "512Mi"
+          cpu: "250m"
+    servers:
+      - name: roots-text-documents
+        displayName: "Text Analysis"
+        routePath: text-analysis
+        port: 8000
+        waitTimeout: 30
+        env:
+          ROOTS_TEXT_ANALYSIS_SERVER_NAME: roots-text-documents
+          ROOTS_TEXT_ANALYSIS_HOST: "0.0.0.0"
+          ROOTS_TEXT_ANALYSIS_PORT: "8000"
+          ROOTS_TEXT_ANALYSIS_S3_PREFIX: xylem
+          OTEL_SERVICE_NAME: roots-text-documents
+
+  # ---------------------------------------------------------------------------
+  # MLOps MCP Server (Internal - ML Lifecycle)
+  # ---------------------------------------------------------------------------
+  mlops:
+    servers:
+      - name: roots-mlops-training
+        displayName: "MLOps"
+        routePath: mlops
+        port: 8000
+        waitTimeout: 30
+        env:
+          ROOTS_MLOPS_SERVER_NAME: roots-mlops-training
+          ROOTS_MLOPS_HOST: "0.0.0.0"
+          ROOTS_MLOPS_PORT: "8000"
+          ROOTS_MLOPS_S3_PREFIX: xylem
+          # ScoreDataset scores a dataset in process: the model it loads plus
+          # DuckDB's working memory, so the pod is sized above the DuckDB cap.
+          ROOTS_MLOPS_DUCKDB_POOL_SIZE: "2"
+          ROOTS_MLOPS_DUCKDB_THREAD_LIMIT: "2"
+          ROOTS_MLOPS_DUCKDB_MEMORY_LIMIT_GB: "2"
+          OTEL_SERVICE_NAME: roots-mlops-training
+        # See #437 — requests=limits across the chart on EKS.
+        resources:
+          requests:
+            memory: "4Gi"
+            cpu: "1000m"
+          limits:
+            memory: "4Gi"
+            cpu: "1000m"
+
+  # ---------------------------------------------------------------------------
+  # KServe Inference MCP Server (Internal - Runtime Model Inference)
+  # ---------------------------------------------------------------------------
+  kserve:
+    servers:
+      - name: roots-mlops-kserve
+        displayName: "KServe Inference"
+        routePath: kserve
+        port: 8000
+        waitTimeout: 30
+        env:
+          ROOTS_KSERVE_SERVER_NAME: roots-mlops-kserve
+          ROOTS_KSERVE_HOST: "0.0.0.0"
+          ROOTS_KSERVE_PORT: "8000"
+          ROOTS_KSERVE_S3_PREFIX: xylem
+          ROOTS_KSERVE_NAMESPACE: fangorn-mlops
+          OTEL_SERVICE_NAME: roots-mlops-kserve
+        # See #437 — requests=limits across the chart on EKS.
+        resources:
+          requests:
+            memory: "4Gi"
+            cpu: "2000m"
+          limits:
+            memory: "4Gi"
+            cpu: "2000m"
+
+  artifacts:
+    servers:
+      - name: roots-platform-artifacts
+        displayName: "Artifact Manager"
+        routePath: artifacts
+        port: 8000
+        waitTimeout: 30
+        env:
+          ROOTS_ARTIFACTS_SERVER_NAME: roots-platform-artifacts
+          ROOTS_ARTIFACTS_HOST: "0.0.0.0"
+          ROOTS_ARTIFACTS_PORT: "8000"
+          ROOTS_ARTIFACTS_S3_PREFIX: xylem
+          ROOTS_ARTIFACTS_XYLEM_URL: http://fangorn-xylem:8000
+          OTEL_SERVICE_NAME: roots-platform-artifacts
+        # See #437 — requests=limits on EKS. 512Mi minimum: Python+pyarrow
+        # baseline pushes 256Mi to OOMKill under any artifact transfer.
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "250m"
+
+  # ---------------------------------------------------------------------------
+  # Capabilities MCP Server (registered invokable ML capabilities)
+  # ---------------------------------------------------------------------------
+  capabilities:
+    servers:
+      - name: roots-mlops-capabilities
+        displayName: "ML Capabilities"
+        routePath: capabilities
+        enabled: true
+        # Single replica — dynamic tools live in-process memory (the
+        # _tool_manager._tools dict). Multiple replicas would cause
+        # RegisterCapability to succeed on one pod while list_tools on
+        # another pod returns stale results. Same constraint as xylem.
+        replicaCount: 1
+        port: 8000
+        waitTimeout: 30
+        env:
+          ROOTS_CAPABILITIES_SERVER_NAME: roots-mlops-capabilities
+          ROOTS_CAPABILITIES_HOST: "0.0.0.0"
+          ROOTS_CAPABILITIES_PORT: "8000"
+          # This server's OWN output prefix. NOT the data boundary — it names
+          # no dataset location.
+          ROOTS_CAPABILITIES_S3_PREFIX: roots-mlops-capabilities
+          # ROOTS_CAPABILITIES_DATA_PREFIX (the read boundary on
+          # request-supplied dataset locations) is rendered by the chart from
+          # components.yaml storage.prefix, like XYLEM_S3_PREFIX. It must equal
+          # ROOTS_MLOPS_S3_PREFIX (the other half, baked into the predictor's
+          # FANGORN_WORKSPACE_PREFIX); pinned by test_prefix_contract.py.
+          ROOTS_CAPABILITIES_XYLEM_URL: http://fangorn-xylem:8000
+          ROOTS_CAPABILITIES_KSERVE_NAMESPACE: fangorn-mlops
+          OTEL_SERVICE_NAME: roots-mlops-capabilities
+        # See #437 — requests=limits across the chart on EKS. roots-mlops-capabilities
+        # is single-replica and small enough that the slight bump on local
+        # (250m → 500m CPU request) is well within k3s headroom.
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+
+  # ---------------------------------------------------------------------------
+  # Spatial Analytics MCP Server (Internal - Density, Tracks, Anomalies)
+  # ---------------------------------------------------------------------------
+  spatialAnalytics:
+    servers:
+      - name: roots-geospatial-spatial-analytics
+        displayName: "Spatial Analytics"
+        routePath: spatial-analytics
+        port: 8000
+        waitTimeout: 30
+        env:
+          ROOTS_SPATIAL_ANALYTICS_SERVER_NAME: roots-geospatial-spatial-analytics
+          ROOTS_SPATIAL_ANALYTICS_HOST: "0.0.0.0"
+          ROOTS_SPATIAL_ANALYTICS_PORT: "8000"
+          ROOTS_SPATIAL_ANALYTICS_S3_PREFIX: xylem
+          OTEL_SERVICE_NAME: roots-geospatial-spatial-analytics
+        # See #437 — requests=limits across the chart on EKS.
+        resources:
+          requests:
+            memory: "2Gi"
+            cpu: "1000m"
+          limits:
+            memory: "2Gi"
+            cpu: "1000m"
+
+  # ---------------------------------------------------------------------------
+  # STAC Catalog MCP Servers (External Integration — Dynamic Discovery)
+  # ---------------------------------------------------------------------------
+  # At startup each STAC server instance connects to its catalog, discovers
+  # all collections, and registers a per-collection query tool dynamically.
+  # Base values define only resource defaults; concrete server instances are
+  # defined in cluster overlays (clusters/local/, clusters/integ/, etc.).
+  stac:
+    defaults:
+      # 1Gi (was 512Mi): the pod idles at ~250-380 MiB (GDAL, pyarrow,
+      # geopandas) and LoadVectorAsset needs headroom for one decoded batch
+      # plus one Iceberg append; 512Mi was OOM-killed on a 240k-polygon
+      # FlatGeobuf. Memory is bounded by batch/page size (ROOTS_STAC_VECTOR_*),
+      # not asset size. Requests match limits per the AWS resource contract.
+      resources:
+        requests:
+          memory: "1Gi"
+          cpu: "250m"
+        limits:
+          memory: "1Gi"
+          cpu: "250m"
+    servers: []
+
+  # ---------------------------------------------------------------------------
+  # Generic OpenSearch Connector — Configurable multi-instance data source queries
+  # ---------------------------------------------------------------------------
+  # Each server instance points to a different OpenSearch/ES-backed API.
+  # Supports pluggable auth (none, api_key, basic, jwt_kms, oauth2).
+  # Configure per-environment with actual endpoint and schema mapping.
+  # See packages/roots/connectors/fangorn/roots/connectors/opensearch/README.md for full configuration guide.
+  opensearch:
+    servers: []
+    # Example: uncomment and configure for your data source
+    # - name: roots-opensearch-example
+    #   displayName: "Example Data Source"
+    #   routePath: opensearch-example
+    #   port: 8000
+    #   waitTimeout: 30
+    #   env:
+    #     ROOTS_OPENSEARCH_SERVER_NAME: roots-opensearch-example
+    #     ROOTS_OPENSEARCH_DISPLAY_NAME: "Example Data Source"
+    #     ROOTS_OPENSEARCH_HOST: "0.0.0.0"
+    #     ROOTS_OPENSEARCH_PORT: "8000"
+    #     ROOTS_OPENSEARCH_S3_PREFIX: xylem
+    #     ROOTS_OPENSEARCH_ENDPOINT_URL: ""  # Required: set per-environment
+    #     ROOTS_OPENSEARCH_SEARCH_PATH: "/_search"
+    #     ROOTS_OPENSEARCH_AUTH_TYPE: "none"
+    #     ROOTS_OPENSEARCH_RESPONSE_FORMAT: "opensearch"
+    #     ROOTS_OPENSEARCH_GEO_FIELD: "geometry"
+    #     ROOTS_OPENSEARCH_TIME_FIELD: "timestamp"
+    #     ROOTS_OPENSEARCH_TYPE_FIELD: "type"
+    #     ROOTS_OPENSEARCH_ID_FIELD: "id"
+    #     OTEL_SERVICE_NAME: roots-opensearch-example
+    #   resources:
+    #     requests:
+    #       memory: "256Mi"
+    #       cpu: "100m"
+    #     limits:
+    #       memory: "512Mi"
+    #       cpu: "500m"
+
+  # ---------------------------------------------------------------------------
+  # Generic OpenAPI Connector — one MCP tool per operation of an OpenAPI 3.x spec
+  # ---------------------------------------------------------------------------
+  # Each server instance points at one OpenAPI spec URL and materializes one
+  # tool per operation at startup. Supports pluggable auth (none, api_key,
+  # basic, bearer). Sensitive auth values ride on the optional openapiCredentials
+  # secret; non-secret config is env. See packages/roots/connectors/fangorn/roots/connectors/openapi/.
+  openapi:
+    defaults:
+      resources:
+        requests:
+          memory: "512Mi"
+          cpu: "250m"
+        limits:
+          memory: "512Mi"
+          cpu: "250m"
+    servers: []
+    # Example: uncomment and configure for your API
+    # - name: roots-openapi-example
+    #   displayName: "Example API"
+    #   routePath: openapi-example
+    #   port: 8000
+    #   waitTimeout: 30
+    #   env:
+    #     ROOTS_OPENAPI_SERVER_NAME: roots-openapi-example
+    #     ROOTS_OPENAPI_DISPLAY_NAME: "Example API"
+    #     ROOTS_OPENAPI_HOST: "0.0.0.0"
+    #     ROOTS_OPENAPI_PORT: "8000"
+    #     ROOTS_OPENAPI_S3_PREFIX: xylem
+    #     ROOTS_OPENAPI_SPEC_URL: ""  # Required: URL to the OpenAPI 3.x spec
+    #     ROOTS_OPENAPI_BASE_URL_OVERRIDE: ""  # Optional: when servers[] is wrong/relative
+    #     ROOTS_OPENAPI_AUTH_TYPE: "none"  # none | api_key | basic | bearer
+    #     ROOTS_OPENAPI_INCLUDE_METHODS: "get,post,put,patch,delete"
+    #     OTEL_SERVICE_NAME: roots-openapi-example
+    #   # Sensitive auth values (optional) — wire from a secret:
+    #   openapiCredentials:
+    #     enabled: true
+    #     secretName: openapi-credentials
+    #   resources:
+    #     requests:
+    #       memory: "512Mi"
+    #       cpu: "250m"
+    #     limits:
+    #       memory: "512Mi"
+    #       cpu: "250m"
+
+
+# =============================================================================
+# Flink Streaming — Iceberg Ingest Jobs
+# =============================================================================
+# Flink streaming jobs managed by Flink Kubernetes Operator.
+# Feature-flagged: disabled by default. Requires the Flink operator
+# (installed via `make infrastructure`).
+flinkStreaming:
+  enabled: false
+  image:
+    repository: fangorn-flink
+    tag: ""
+  flinkVersion: v2_0
+
+  checkpointing:
+    intervalMs: "120000"
+    timeoutMs: "180000"
+    minPauseMs: "30000"
+
+  jobManager:
+    memory: "1024m"
+    cpu: 0.5
+
+  taskManager:
+    memory: "2048m"
+    cpu: 1
+    taskSlots: "2"
+
+  jobs: {}
+
+# =============================================================================
+# Spark Compaction — Iceberg Table Maintenance
+# =============================================================================
+# Two ScheduledSparkApplications managed by the Spark Kubernetes Operator:
+#   full      (every 6h) — rewrite_data_files + expire_snapshots +
+#                           remove_orphan_files + rewrite_manifests
+#   manifests (every 1h) — rewrite_manifests only, keeps manifest fan-out low
+#                           between full runs so DuckDB queries stay fast
+sparkCompaction:
+  enabled: false
+  image:
+    # Empty = <global.imageRegistry>-spark when the registry is set, else fangorn-spark.
+    repository: ""
+    tag: ""
+  sparkVersion: "4.0.2"
+  schedule: "0 */6 * * *"          # Full compaction
+  manifestSchedule: "15 * * * *"   # Lightweight manifest rewrite (hourly at :15)
+
+  driver:
+    memory: "2g"
+    cores: 1
+  executor:
+    memory: "8g"
+    cores: 4
+    instances: 2
+
+  tables: ""
+  targetFileSizeBytes: "268435456"   # 256 MB
+  minFileSizeBytes: "67108864"       # 64 MB — files below this get rewritten
+  snapshotRetainNum: "10"
+  snapshotMaxAgeHours: "24"          # 1 day — keeps metadata.json under 1 MB
+  orphanRetentionHours: "48"         # 2 days — safety margin before deleting orphans
+
+  # The job reaches S3 through two clients: Iceberg's S3FileIO for the table
+  # files, and Hadoop's S3A for remove_orphan_files. Both take
+  # objectStorage.region, and objectStorage.endpoint with path-style addressing
+  # when it is set.
+  # S3A's credentials provider class. Empty = the AWS SDK default chain
+  # (software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider), which
+  # S3FileIO always uses: env keys, web identity, the AWS profile
+  # global.extraEnv names (credential_process), EKS Pod Identity, then instance
+  # metadata.
+  s3aCredentialsProvider: ""
+
+
+# =============================================================================
+# MLOps — ML Lifecycle Infrastructure
+# =============================================================================
+# Master feature flag for the entire MLOps stack: MLflow tracking server,
+# roots-mlops-training MCP server, RBAC, NetworkPolicies, and gateway routes. Set
+# enabled=true in environment overrides (e.g. local.yaml) to light up the full
+# stack. Requires `make kserve` for KServe.
+mlops:
+  enabled: true
+  namespace: fangorn-mlops
+  # Pod Identity handles predictor credentials server-side (no role ARN needed in values).
+  predictorRoleArn: ""
+
+  # Resource reaper. A CronJob reclaims stale training Jobs and orphan pods;
+  # roots-mlops-capabilities' endpoint reaper deletes InferenceServices no capability
+  # uses. An endpoint a capability uses is never reaped.
+  reaper:
+    enabled: true
+    schedule: "*/10 * * * *"
+    # Age after which a Pending training Job or orphan pod is reaped, and after
+    # which an unused InferenceService that is not ready is deleted.
+    pendingThresholdMinutes: 30
+    # Age after which any unused InferenceService is deleted, healthy or not:
+    # an endpoint a build deployed and never registered, or one a capability
+    # left. Keep it well above a build's deploy-to-register time. 0 falls back
+    # to 24 (Helm's `default` treats 0 as unset).
+    healthyTtlHours: 24
+
+  # MLflow Tracking Server — experiment tracking + model registry
+  mlflow:
+    replicaCount: 1
+    image:
+      repository: fangorn-python
+      tag: ""
+    command: ["mlflow", "server"]
+    args:
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "5000"
+      - "--workers"
+      - "1"
+    port: 5000
+    database:
+      # Created by db-init job when mlops.enabled=true
+      secretName: mlflow-db-credentials
+      # A newer MLflow (e.g. a Renovate bump) that ran earlier on a shared,
+      # persisted database leaves an Alembic head this image's migration scripts
+      # do not contain. Alembic cannot downgrade, so the db-upgrade init container
+      # dead-loops and helm --wait times out. In EPHEMERAL environments only
+      # (review), enable this to drop the MLflow-schema tables on that specific
+      # conflict and rebuild clean. NEVER enable in production or integ (integ's
+      # store holds the scheduled eval sweep's history) — it is unconditional
+      # data loss for the MLflow store.
+      resetOnMigrationConflict: false
+      # lock_timeout for the reset's drops only, so a live writer fails the init
+      # container fast instead of hanging helm --wait. A positive number followed
+      # by ms, s or min; anything else (including 0, which means no timeout) fails
+      # the render.
+      resetLockTimeout: "30s"
+    env: {}
+      # S3 artifact root is set per-environment in clusters/{env}/ values
+      # Example: MLFLOW_S3_ARTIFACT_ROOT: s3://fangorn-dev-local-alice/mlflow
+    awsCredentials:
+      enabled: false
+      secretName: aws-credentials
+    # See #437 — requests=limits across the chart on EKS.
+    resources:
+      requests:
+        memory: "1Gi"
+        cpu: "500m"
+      limits:
+        memory: "1Gi"
+        cpu: "500m"
+
+
+# =============================================================================
+# Fangorn UI
+# =============================================================================
+ui:
+  enabled: true
+  image:
+    repository: fangorn-ui
+    tag: ""
+  port: 3000
+  hotReload:
+    enabled: false
+  env: {}
+  # Secrets injected as env vars — used for auth provider credentials.
+  # Each entry: { name: ENV_VAR_NAME, secretName: k8s-secret, key: secret-key }
+  envFromSecrets: []
+  # See #437 — requests=limits across the chart on EKS.
+  resources:
+    requests:
+      memory: "512Mi"
+      cpu: "500m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+
+# =============================================================================
+# Valkey — mode-based toggle. The chart runs no Valkey of its own.
+# =============================================================================
+# mode: "off"  — Valkey is external to this chart; set url (local dev: the
+#                fangorn-data chart's ValkeyCluster)
+#       "aws"  — ElastiCache Serverless (review, integ, prod)
+# Any other mode (including the retired "local") fails the render.
+#
+# url: explicit override — when set, all consumers use this URL regardless of mode.
+#      When empty, URL is derived from mode.
+valkey:
+  mode: "off"
+  url: ""
+  # AWS mode config (used when mode=aws, injected from SSM via values.yaml.tpl)
+  aws:
+    endpoint: ""
+    port: 6379

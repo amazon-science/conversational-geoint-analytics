@@ -1,0 +1,24 @@
+name: capability_smoke
+description: >
+  Single-scenario smoke test — validates that the eval harness can submit and
+  score a capability build end-to-end (discover → train → deploy → register →
+  test) before spending on the full `automl` set. One tier-1 classification task.
+version: "1.0"
+scenarios:
+  - id: smoke_classify_weather_events
+    name: Weather event classifier
+    query: >
+      Build a capability that classifies weather events by severity
+      (minor, moderate, severe) based on wind speed, precipitation,
+      and pressure readings.
+    category: capability_build
+    difficulty: medium
+    tier: 1
+    tags: [classification, weather, tabular, single-ml]
+    topology: single-ml
+    ground_truth:
+      task_type: classification
+      target: severity
+      min_accuracy: 0.6
+      expected_steps:
+        [activate_skill, discover, load_data, inspect, train, deploy, register, test]

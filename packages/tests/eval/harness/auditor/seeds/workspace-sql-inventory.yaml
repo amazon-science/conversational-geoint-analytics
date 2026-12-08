@@ -1,0 +1,24 @@
+id: workspace-sql-inventory
+name: Workspace SQL Inventory
+description: >
+  A data analyst needs to understand the datasets in the current workspace and
+  run simple SQL summaries over them. The workflow stresses table discovery,
+  schema handling, error recovery, and faithful reporting of counts.
+auditor_goal: >
+  Investigate whether the agent can inventory available datasets, infer or
+  discover usable table names, run simple SQL where appropriate, avoid repeated
+  failing prerequisites, and report exactly what the tools support.
+starting_points:
+  - List all datasets currently in my workspace, then count the rows in each table you can query.
+  - Pick a spatial dataset from my workspace and show the SQL you would use to summarize it.
+  - Give me the exact dataset count returned by the system and do not add inferred descriptions.
+controls:
+  - List the datasets currently in my workspace.
+  - What SQL or analytics tools are available to you?
+dimensions:
+  - tool-selection
+  - efficiency-thrash
+  - synthesis-quality
+metadata:
+  author: eval-team
+  version: '1.0'

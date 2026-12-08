@@ -1,0 +1,77 @@
+# Python base image — system deps, DuckDB extensions, and third-party packages.
+# CI rebuilds it when an input in check-if-python-base-context-changed's
+# HASH_PATHS changes. Branch-agnostic: shared across all branches with identical
+# lockfiles.
+#
+# Build (fetches the DuckDB extensions this file COPYs first):
+#   make build-python-base
+
+# uv comes from the PyPI release the root `uv==` pin names, so Renovate moves
+# both on one release-age clock (uv-toolchain group).
+# renovate: datasource=pypi depName=uv versioning=pep440
+ARG UV_VERSION=0.13.10
+# Package sources; build-sources.local.env overrides them (build-from-source.md).
+ARG UV_IMAGE=ghcr.io/astral-sh/uv
+ARG PYTHON_IMAGE=public.ecr.aws/docker/library/python
+FROM ${UV_IMAGE}:${UV_VERSION} AS uv
+
+FROM ${PYTHON_IMAGE}:3.13-slim AS base
+
+# CKV_DOCKER_2: Base image is never run as a container — health checks
+# are defined in the final multi-stage Dockerfile and k8s pod spec.
+HEALTHCHECK NONE
+
+WORKDIR /app
+
+# Bust Kaniko layer cache for security patches. CI passes the current week
+# (e.g., 2026-W20) so apt-get upgrade runs at least weekly against live repos.
+ARG SECURITY_PATCH_EPOCH=local
+ARG APT_MIRROR=
+ARG PIP_INDEX_URL=
+ARG PIP_TRUSTED_HOST=
+COPY packages/infrastructure/docker/ca/ /tmp/build-ca/
+COPY packages/infrastructure/docker/build-sources.sh /usr/local/bin/build-sources.sh
+RUN build-sources.sh && rm -rf /tmp/build-ca /usr/local/bin/build-sources.sh
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+    gcc \
+    python3-dev \
+    procps \
+    libgeos-dev \
+    libproj-dev \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install uv for fast dependency management
+COPY --from=uv /uv /usr/local/bin/uv
+
+# DuckDB extensions are never downloaded at runtime, or by this build:
+# scripts/fetch-build-inputs.sh fetches them for the image platform first.
+ARG TARGETOS
+ARG TARGETARCH
+COPY packages/infrastructure/docker/build-inputs/${TARGETOS}_${TARGETARCH}/duckdb-extensions/ /opt/duckdb/extensions/
+ENV DUCKDB_EXTENSION_DIR=/opt/duckdb/extensions
+
+# Copy lockfile and workspace config (cached until deps change)
+COPY pyproject.toml uv.lock ./
+
+# Stub pyproject.toml files for non-src workspace members — uv needs these to
+# resolve the workspace graph.
+COPY packages/tests/integration/pyproject.toml ./packages/tests/integration/pyproject.toml
+COPY packages/services/spark-iceberg/pyproject.toml ./packages/services/spark-iceberg/pyproject.toml
+COPY packages/roots/geospatial/science/pyproject.toml ./packages/roots/geospatial/science/pyproject.toml
+
+# Install third-party deps only — no source needed, no workspace members.
+# This layer is the expensive one (~8-10 min uncached) and changes only when
+# pyproject.toml or uv.lock change. The locked set is installed by hash from the
+# index (pypi.org, or PIP_INDEX_URL) because `uv sync --frozen` alone downloads
+# from the URLs recorded in uv.lock and ignores any mirror; the sync then only
+# confirms the environment matches the lock. pyspark is left out: it is only for
+# running the Spark job outside the spark image, nothing built on this image runs
+# Spark, and its bundled jars carry their own vulnerable netty and Jackson.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv export --frozen --no-emit-workspace --all-packages --all-groups \
+    --no-emit-package pyspark -o /tmp/requirements.txt \
+    && uv venv \
+    && uv pip sync --require-hashes /tmp/requirements.txt \
+    && uv sync --frozen --no-install-workspace --all-packages --all-groups \
+    --no-install-package pyspark

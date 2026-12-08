@@ -1,0 +1,26 @@
+id: task-retention
+name: Task Retention
+description: >
+  The finding concerns whether the agent retains the user's active request and
+  earlier user-stated constraints through long tool-heavy turns and across a
+  multi-turn session — including forgetting the task mid-run, reintroducing
+  itself instead of finishing, dropping constraints the user established in
+  earlier turns, or losing user-provided data referenced later.
+guidance:
+  - >-
+    Use this dimension when the trace shows the agent abandoned or restated
+    the task incorrectly mid-run, produced a persona greeting instead of
+    continuing work, ignored a constraint from an earlier user turn (e.g. a
+    filter, region, or format the user asked for), or could not use content
+    the user provided earlier in the session.
+  - >-
+    Long tool-heavy turns (20+ tool calls) are the primary trigger. Probe
+    with workflows that require many sequential tool operations, then check
+    whether the final answer still addresses the original request precisely.
+  - >-
+    Distinguish task loss from ordinary failure. A wrong answer to the right
+    question is NOT task loss; answering a different question, greeting the
+    user mid-run, or asking "what would you like to do?" after work began IS.
+metadata:
+  author: eval-team
+  version: '1.0'

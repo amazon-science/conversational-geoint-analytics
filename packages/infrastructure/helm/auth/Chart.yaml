@@ -1,0 +1,18 @@
+# Auth Stack Helm Chart
+# Provides identity services (Keycloak) in a separate namespace
+# This mirrors production where auth is typically external (Cognito, Okta, etc.)
+
+apiVersion: v2
+name: fangorn-auth
+description: Authentication stack for Fangorn platform (Keycloak via the Keycloak Operator + PostgreSQL)
+type: application
+version: 0.1.0
+appVersion: "26.0"
+
+keywords:
+  - authentication
+  - keycloak
+  - identity
+
+maintainers:
+  - name: Fangorn Team

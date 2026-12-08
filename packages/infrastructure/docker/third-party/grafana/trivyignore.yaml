@@ -1,0 +1,28 @@
+# The exceptions the third-party scan applies to Fangorn's build of Grafana, and to no other image.
+# What may go here, and what each entry must carry, is in CONTRIBUTING.md,
+# "Security scan".
+vulnerabilities:
+  - id: CVE-2026-78661
+    purls:
+      - pkg:golang/golang.org/x/net@v0.61.0
+    statement: >-
+      No fix available: Grafana 13.3.1, the newest release, builds its bundled
+      CloudWatch and Tempo datasource plugins against x/net 0.61.0, and the fix
+      is in 0.62.0. Rebuilding them means building Grafana's plugins from
+      source.
+    expired_at: 2027-01-06
+  - id: CVE-2026-21728
+    purls:
+      - pkg:golang/github.com/grafana/tempo@v1.5.1-0.20260910130453-bcfe9f230c1d
+    statement: &grafana-tempo-plugin >-
+      A false positive. The bundled Tempo datasource plugin builds against a
+      Tempo commit from 2026-09-10, which Go records as the pseudo-version
+      v1.5.1-0.20260910130453 because Tempo's module has no /v2 path. The fixes
+      shipped in Tempo 2.10.2 and 2.10.3, months before that commit, but the
+      scanner orders the pseudo-version below 2.10.
+    expired_at: &grafana-tempo-plugin-expires 2027-05-06
+  - id: CVE-2026-28377
+    purls:
+      - pkg:golang/github.com/grafana/tempo@v1.5.1-0.20260910130453-bcfe9f230c1d
+    statement: *grafana-tempo-plugin
+    expired_at: *grafana-tempo-plugin-expires

@@ -1,0 +1,124 @@
+# =============================================================================
+# In-cluster server-registration Job
+# =============================================================================
+# Runs register-servers.sh ON the cluster instead of from a laptop. In-cluster
+# it reaches the internal service DNS (Xylem, Keycloak) and, on the
+# client_credentials path, authenticates with the fangorn-api client secret
+# injected as KEYCLOAK_CLIENT_SECRET from the fangorn-auth-secrets Secret — the
+# only reliable way to register against an externally managed Keycloak, whose
+# realm URL and client secret a developer rarely has (or can route to) from
+# their shell. The secretKeyRef is optional, so the local-realm password path
+# (admin/admin) still runs when the secret is absent.
+#
+# Rendered + applied by `make register-servers-job`, which also creates the
+# `fangorn-register-script` ConfigMap from the real register-servers.sh (single
+# source of truth — the script is never duplicated here). Placeholders:
+#   ${REGISTER_JOB_NAMESPACE}  - target namespace (default fangorn-platform)
+#   ${REGISTER_JOB_IMAGE}      - image with bash/curl/jq/kubectl (default Fangorn's alpine/kubectl;
+#                                override with a mirrored ref on an air-gapped cluster)
+#   ${KEYCLOAK_GRANT_TYPE}     - password | client_credentials (see the script)
+#   ${REGISTER_JOB_PULL_SECRETS} - the pod's imagePullSecrets as a YAML flow list,
+#                                e.g. [{name: registry-pull}] (default [])
+# =============================================================================
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fangorn-register-servers
+  namespace: ${REGISTER_JOB_NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: fangorn
+    app.kubernetes.io/component: register-servers
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fangorn-register-servers
+  namespace: ${REGISTER_JOB_NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: fangorn
+    app.kubernetes.io/component: register-servers
+rules:
+  # Read the server registry ConfigMap (config.json + servers.json).
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list"]
+  # Read the auth client secret (fangorn-auth-secrets / a cognito secret).
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fangorn-register-servers
+  namespace: ${REGISTER_JOB_NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: fangorn
+    app.kubernetes.io/component: register-servers
+subjects:
+  - kind: ServiceAccount
+    name: fangorn-register-servers
+    namespace: ${REGISTER_JOB_NAMESPACE}
+roleRef:
+  kind: Role
+  name: fangorn-register-servers
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fangorn-register-servers
+  namespace: ${REGISTER_JOB_NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: fangorn
+    app.kubernetes.io/component: register-servers
+spec:
+  backoffLimit: 3
+  # Reaped by the next `make register-servers-job` (delete-before-apply), so no
+  # TTL — keeps logs of a failed run readable.
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: fangorn
+        app.kubernetes.io/component: register-servers
+    spec:
+      serviceAccountName: fangorn-register-servers
+      imagePullSecrets: ${REGISTER_JOB_PULL_SECRETS}
+      restartPolicy: OnFailure
+      containers:
+        - name: register
+          image: ${REGISTER_JOB_IMAGE}
+          command: ["/bin/bash", "/scripts/register-servers.sh"]
+          env:
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # In-cluster: no gateway URL, so the script uses the internal
+            # xylemUrl and MCP endpoints straight from the ConfigMap.
+            - name: KEYCLOAK_GRANT_TYPE
+              value: "${KEYCLOAK_GRANT_TYPE}"
+            # fangorn-api client secret for the client_credentials grant.
+            # Optional: absent on a bundled local realm, where the password
+            # grant (admin/admin) is used instead.
+            - name: KEYCLOAK_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: fangorn-auth-secrets
+                  key: COGNITO_MACHINE_CLIENT_SECRET
+                  optional: true
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+              readOnly: true
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "128Mi"
+              cpu: "200m"
+      volumes:
+        - name: script
+          configMap:
+            name: fangorn-register-script

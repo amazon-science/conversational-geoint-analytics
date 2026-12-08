@@ -1,0 +1,83 @@
+# Platform secrets.
+#
+# Applied via envsubst so this file is portable across accounts and regions:
+#   envsubst < clusters/<env>/platform.yaml | kubectl apply -f -
+#
+# Required env vars: TARGET, AWS_DEFAULT_REGION
+# (emitted by the generator from the deployment config — you do not set them by hand)
+#
+# Contains the ClusterSecretStore and the ExternalSecrets that project
+# CDK-created Secrets Manager entries into the cluster. Applied AFTER the ESO
+# CRDs exist, which is why it is separate from infrastructure.yaml.
+#
+# Every secret referenced here is created by CDK for EVERY environment
+# regardless of topology, so this file needs no per-environment edits. The
+# PER-SERVICE database secrets are different — CDK only creates them when the
+# RDS Proxy is enabled, so they live in platform-proxy-secrets.yaml, which the
+# deploy applies only when database.proxyEnabled is true. (With no proxy,
+# db-init generates each service's secret directly against the Aurora endpoint.)
+---
+# ClusterSecretStore for AWS Secrets Manager
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: aws-secrets-manager
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+      region: ${AWS_DEFAULT_REGION}
+      # Empty: Pod Identity supplies the credentials server-side, so the store
+      # needs no serviceAccountRef.
+      auth: {}
+---
+# The master database credential ExternalSecret (db-credentials →
+# fangorn-db-credentials) lives in platform-password-secrets.yaml, applied only
+# under password auth. This posture runs IAM database auth (database.iamAuth):
+# every client — services, the Iceberg catalog consumers, MLflow, db-init —
+# authenticates with a per-connection IAM token, and the Postgres login roles
+# have no password at all.
+---
+# ExternalSecret for auth secrets (JWT_SECRET + Cognito client secret)
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: auth-secrets
+  namespace: fangorn-platform
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: aws-secrets-manager
+    kind: ClusterSecretStore
+  target:
+    name: fangorn-auth-secrets
+  data:
+    - secretKey: JWT_SECRET
+      remoteRef:
+        key: fangorn-${TARGET}-auth-secrets
+        property: jwt_secret
+    - secretKey: COGNITO_CLIENT_SECRET
+      remoteRef:
+        key: fangorn-${TARGET}-auth-secrets
+        property: cognito_client_secret
+    - secretKey: COGNITO_MACHINE_CLIENT_SECRET
+      remoteRef:
+        key: fangorn-${TARGET}-auth-secrets
+        property: cognito_machine_client_secret
+---
+# ExternalSecret for CI test client credentials (all 7 test identities)
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: test-client-secrets
+  namespace: fangorn-platform
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: aws-secrets-manager
+    kind: ClusterSecretStore
+  target:
+    name: fangorn-test-client-secrets
+  dataFrom:
+    - extract:
+        key: fangorn-${TARGET}-test-client-secrets

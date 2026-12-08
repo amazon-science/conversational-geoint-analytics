@@ -1,0 +1,48 @@
+# Upstream operator Helm charts mirrored to private ECR — single source of truth.
+#
+# Format (pipe-delimited, one chart per line):
+#   name|type|source|version
+#
+# - `type` is one of: oci (helm pull from OCI ref), https (helm repo add +
+#   pull), url (direct .tgz download).
+# - `version`/`source` may reference ${VARS} from operator-versions.env
+#   (resolved by the shell loader in scripts/_manifest-lib.sh).
+# - `name` must equal the chart's real name — it becomes the ECR repo
+#   fangorn-<env>-helm/<name> and the pulled .tgz is matched by <name>-*.tgz.
+#
+# Consumed by:
+#   - scripts/mirror-charts.sh  (connected envs: upstream → ECR)
+#   - scripts/verify-ecr-mirror.sh (AWS: checks the mirror before operator install)
+#   - scripts/bundle.sh         (air-gapped: upstream → tarball)
+#   - scripts/install-operators.sh (a cluster with no registry: upstream)
+#   - aws/lib/stacks/ecr-stack.ts creates repos for these names (plus
+#     first-party charts) — a chart cannot be mirrored until its repo exists.
+
+gateway-helm|oci|oci://docker.io/envoyproxy/gateway-helm|${ENVOY_GATEWAY_VERSION}
+# The Gateway API and Envoy Gateway CRDs alone. A cluster that is not EKS takes
+# Gateway API's standard channel from it (see install-operators.sh).
+gateway-crds-helm|oci|oci://docker.io/envoyproxy/gateway-crds-helm|${ENVOY_GATEWAY_VERSION}
+cert-manager|oci|oci://quay.io/jetstack/charts/cert-manager|${CERT_MANAGER_VERSION}
+kserve-crd|oci|oci://ghcr.io/kserve/charts/kserve-crd|${KSERVE_CRD_VERSION:-${KSERVE_VERSION}}
+# v0.17+ renamed the controller chart `kserve` → `kserve-resources` (the `kserve`
+# OCI tag stops at v0.16.0). The old `kserve` ECR repo is retained in ecr-stack.ts
+# for the v0.16.0 rollback path, but it is no longer mirrored here.
+kserve-resources|oci|oci://ghcr.io/kserve/charts/kserve-resources|${KSERVE_VERSION}
+# v0.17+ also split the built-in ClusterServingRuntimes (sklearn, xgb, …) out of
+# the controller chart into this one. Without it the controller reconciles every
+# InferenceService to "No ClusterServingRuntimes with the name:
+# kserve-sklearnserver" and no predictor deploys (installed with
+# servingruntime.enabled=true — see install-operators.sh).
+kserve-runtime-configs|oci|oci://ghcr.io/kserve/charts/kserve-runtime-configs|${KSERVE_VERSION}
+external-secrets|https|https://charts.external-secrets.io|${EXTERNAL_SECRETS_VERSION}
+external-dns|https|https://kubernetes-sigs.github.io/external-dns/|${EXTERNAL_DNS_VERSION}
+flink-kubernetes-operator|url|https://downloads.apache.org/flink/flink-kubernetes-operator-${FLINK_OPERATOR_VERSION}/flink-kubernetes-operator-${FLINK_OPERATOR_VERSION}-helm.tgz|${FLINK_OPERATOR_VERSION}
+spark-operator|oci|oci://ghcr.io/kubeflow/helm-charts/spark-operator|${SPARK_OPERATOR_VERSION}
+metrics-server|https|https://kubernetes-sigs.github.io/metrics-server/|${METRICS_SERVER_VERSION}
+cloudnative-pg|oci|oci://ghcr.io/cloudnative-pg/charts/cloudnative-pg|${CNPG_VERSION}
+# Installed locally only (AWS runs ElastiCache Serverless); listed so it is bundled
+# with the rest. Like every row it still gets an ECR repo and is mirrored on AWS.
+valkey-operator|https|https://valkey.io/valkey-helm|${VALKEY_OPERATOR_VERSION}
+opentelemetry-operator|oci|oci://ghcr.io/open-telemetry/opentelemetry-helm-charts/opentelemetry-operator|${OTEL_OPERATOR_VERSION}
+grafana-operator|oci|oci://ghcr.io/grafana/helm-charts/grafana-operator|${GRAFANA_OPERATOR_VERSION}
+fluent-operator|https|https://fluent.github.io/helm-charts|${FLUENT_OPERATOR_VERSION}

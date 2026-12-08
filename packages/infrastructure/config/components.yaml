@@ -1,0 +1,112 @@
+# Source of truth for which components are deployed and testable.
+#
+# - Presence of a key = enabled. Omit the key to disable.
+# - Explicit `enabled: false` is an escape hatch for temporary disables
+#   (e.g. tracking a tech-debt ticket to re-enable). Prefer omission for
+#   permanent disables.
+#
+# Consumed by:
+#   - helm/fangorn chart (Deployment + Service + server-registry ConfigMap)
+#   - helm/gateway chart (HTTPRoute)
+#   - packages/tests/integration (fixture skip gates)
+
+# =============================================================================
+# Object storage
+# =============================================================================
+# Bucket naming follows `fangorn-{target}-data` where {target} is the
+# environment name (review1, integ, prod).  CI hands integration fixtures the
+# name the storage stack published to SSM as XYLEM_S3_BUCKET; the pattern is the
+# fallback when only TARGET is set, and local dev falls back to S3_BUCKET.
+storage:
+  bucketPattern: "fangorn-{target}-data"
+  prefix: "xylem"
+
+# =============================================================================
+# Top-level feature flags — the deployment PROFILE
+# =============================================================================
+# One switch per heavy subsystem. Presence + `enabled` decide whether that
+# whole subsystem ships. This is the single source consumed by every layer:
+#
+#   - the fangorn/gateway Helm charts (via fangorn.featureEnabled) — a feature
+#     turned off here AND-gates off the matching subsystem regardless of the
+#     per-subsystem `.enabled` in values, so the pods/routes never render;
+#   - install-operators.sh — skips the operators a disabled feature needs
+#     (KServe for mlops; Spark/Flink for streaming);
+#   - bundle.sh — a "lite" bundle omits the images/charts a disabled feature
+#     needs (predictor + KServe for mlops; spark/flink for streaming);
+#   - the integration suite — gates canary/component tests off cleanly.
+#
+# These are the GLOBAL defaults, and the heavy subsystems default OFF: a new
+# environment gets the core platform unless it opts in. An environment opts in
+# by setting its own `features` block in clusters/<env>/global.yaml or
+# clusters/<env>/values.yaml, which the deploy scripts pass to helm AFTER this
+# file, so the environment wins. integ, review and local do exactly that, in
+# values.yaml — integ and review run the MLOps + streaming suites; local runs
+# the SEADS/predictor path (mlops only, not streaming).
+#
+# The reader that the non-Helm consumers share (scripts/_features-lib.sh) merges
+# the same files in the same order (cluster_values_files), so an environment
+# cannot enable a subsystem in the charts while the operator install skips its
+# controller.
+#
+#   mlops        MLflow, roots-mlops-training/roots-mlops-kserve, roots-mlops-capabilities,
+#                the predictor image, KServe operator + serving runtimes.
+#   streaming    Flink streaming ingest + Spark compaction (operators + jobs).
+#   observability OTEL/Tempo/Grafana stack.
+features:
+  mlops: {enabled: false}
+  streaming: {enabled: false}
+  observability: {enabled: true}
+
+# Connectors that reach PUBLIC internet hosts. When an environment sets
+# `connectors.externalDataEnabled: false` (the deployment config → Helm values), every
+# component tagged `external: true` below is disabled — so the platform runs
+# with no public-internet egress. Default (flag unset/true) leaves them on, so
+# existing environments are unchanged. Internal-only connectors (geospatial,
+# analytics, capabilities, artifacts, mlops, kserve) are never
+# tagged and always follow their own enable flag.
+
+components:
+  # Single-instance roots servers --------------------------------------------
+  roots-geospatial-geoprocessing: {}
+  roots-platform-analytics: {}
+  roots-platform-artifacts: {}
+  roots-geospatial-spatial-analytics: {}
+
+  # AND'd with top-level mlops.enabled; presence here alone is not enough
+  roots-mlops-training: {}
+  roots-mlops-kserve: {}
+
+  # Registered ML capabilities — the dynamic MCP tool server that
+  # wraps trained KServe endpoints. Always enabled where the platform
+  # chart is enabled; per-capability scoping is handled at invoke time
+  # by the workspace-label verifier.
+  roots-mlops-capabilities: {}
+
+  # Temporarily disabled — tracked by tech-debt ticket for startup reliability.
+  # Readiness probe passes before the service can actually serve requests,
+  # causing flaky register-servers retries and canary ReadTimeouts.
+  # (reaches Amazon Location Service — external.)
+  roots-geospatial-location: {enabled: false, external: true}
+
+  # Text analysis — reaches the Amazon Textract endpoint (external).
+  roots-text-documents: {external: true}
+
+  # STAC catalog — reaches earth-search.aws.element84.com (external).
+  roots-geospatial-stac: {external: true}
+
+  # Generic OpenAPI connector — reaches the external API described by its
+  # configured OpenAPI spec (spec host is arbitrary/public).
+  roots-connectors-openapi: {external: true}
+
+  # ESRI connectors (multi-instance fleet) -----------------------------------
+  # Per-instance config (endpoint URL, env) lives in
+  # helm/fangorn/values.yaml under roots.esri.servers[] and inherits from
+  # roots.esri.defaults via the existing three-tier merge in
+  # fangorn.mcpServer (_helpers.tpl). All reach public ArcGIS/weather hosts.
+  roots-geospatial-esri-1: {external: true}
+  roots-geospatial-esri-2: {external: true}
+
+  # OGC connectors (multi-instance fleet) — reach public USGS/NOAA WFS hosts.
+  roots-geospatial-ogc-usgs: {external: true}
+  roots-geospatial-ogc-noaa: {external: true}

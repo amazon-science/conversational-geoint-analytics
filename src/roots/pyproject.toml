@@ -1,0 +1,164 @@
+[project]
+name = "fangorn-roots-core"
+version = "0.0.0"
+description = "Roots contracts — the modules every Roots domain package builds on"
+requires-python = ">=3.13"
+license = {text = "MIT"}
+authors = [
+    {name = "Fangorn Team"},
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "fangorn-heartwood[mcp,aws,duckdb]",
+    "anyio>=4.16.0",
+    # Floor only, like boto3: aiobotocore's cap decides the version.
+    "botocore>=1.40.61",
+    "duckdb==1.5.6",
+    "geopandas==1.2.0",
+    "httpx==0.29.0",
+    "mcp[cli]==1.30.0",
+    "pandas==3.1.1",
+    "pyarrow==26.0.1",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.3",
+    # Iceberg storage
+    "pyiceberg[s3fs,sql-postgres]>=0.12.0",
+    "pyproj==3.8.0",
+    "shapely==2.2.0",
+    # Both PostgreSQL drivers are required, and which one is used depends on the
+    # DSN scheme. SQLAlchemy 2.1 changed the DBAPI that a driverless
+    # ``postgresql://`` URL resolves to from psycopg2 to psycopg (psycopg3), so
+    # every SQLAlchemy consumer of POSTGRES_DSN — PyIceberg's SqlCatalog and the
+    # MLflow server/db-upgrade init container — now needs psycopg3. The DSN has
+    # to stay driverless because asyncpg reads the same secret key and rejects a
+    # ``+driver`` suffix. psycopg2-binary stays because pyiceberg's
+    # ``sql-postgres`` extra still declares it.
+    "psycopg[binary]>=3.3.9",
+    "psycopg2-binary>=2.9.13",
+]
+
+[build-system]
+requires = ["setuptools >=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["fangorn.roots.core*"]
+
+[tool.uv.sources]
+fangorn-heartwood = {workspace = true}
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"
+markers = [
+    "integration: marks tests as integration tests (may require external services)",
+]
+
+[tool.importlinter]
+# One config for every Roots package: the contracts (``fangorn.roots.core``), the
+# five domain packages and the science library. The platform services are listed
+# so the contracts below can forbid them from importing Roots. Run from this
+# directory: ``uv run lint-imports`` (pre-commit and CI do).
+#
+# ``fangorn.roots`` is a namespace with no modules of its own, so it cannot be a
+# root package (grimp would find nothing in it); each distribution is listed.
+# ``fangorn.roots.geospatial.science`` is a separate distribution nested in the
+# geospatial namespace. Contracts treat a module as a package, so geospatial
+# would contain science, and a forbidden contract silently skips a pair where
+# one module contains the other. Where science must be its own unit the
+# contracts name geospatial's capabilities as ``fangorn.roots.geospatial.*``
+# (science itself is then skipped only against itself).
+root_packages = [
+    "fangorn.roots.core",
+    "fangorn.roots.platform",
+    "fangorn.roots.connectors",
+    "fangorn.roots.text",
+    "fangorn.roots.geospatial",
+    "fangorn.roots.mlops",
+    "fangorn.roots.geospatial.science",
+    "fangorn.heartwood",
+    "fangorn.warden",
+    "fangorn.xylem",
+    "fangorn.entmoot",
+]
+include_external_packages = true
+
+# The science library is not part of its domain here: it is a library like any
+# third-party one, so importing it does not couple two domains. Whether a domain
+# may import another domain's science library is not decided by this contract.
+[[tool.importlinter.contracts]]
+name = "Roots domains are independent of each other"
+type = "independence"
+modules = [
+    "fangorn.roots.platform",
+    "fangorn.roots.connectors",
+    "fangorn.roots.text",
+    "fangorn.roots.geospatial",
+    "fangorn.roots.mlops",
+]
+# Science is the geospatial domain's own library, not another domain: its
+# capabilities may import it. Other domains reach a domain's techniques through
+# the capability builder's runtime image, never by import.
+ignore_imports = [
+    "fangorn.roots.geospatial.** -> fangorn.roots.geospatial.science.**",
+]
+
+[[tool.importlinter.contracts]]
+name = "The roots contracts package imports no domain"
+type = "forbidden"
+source_modules = ["fangorn.roots.core"]
+# Every other module under fangorn.roots: the domains and their science
+# libraries. fangorn.roots.core itself is skipped (it overlaps the source).
+forbidden_modules = ["fangorn.roots.*"]
+
+[[tool.importlinter.contracts]]
+name = "fangorn.roots.geospatial.science is pure: no Roots import but fangorn.roots.core"
+type = "forbidden"
+source_modules = ["fangorn.roots.geospatial.science"]
+forbidden_modules = [
+    "fangorn.roots.platform",
+    "fangorn.roots.connectors",
+    "fangorn.roots.text",
+    # Not ``fangorn.roots.geospatial``: it contains science, so the pair would be
+    # skipped. Its capabilities are named one level down instead.
+    "fangorn.roots.geospatial.*",
+    "fangorn.roots.mlops",
+]
+
+# Roots is the OUTERMOST layer: adapters that wrap an external API and are called
+# THROUGH the xylem gateway. A roots server that calls back into the platform
+# inverts the dependency flow. (roots-aspen once held a live entmoot client and
+# called entmoot's execution API; only prose in AGENTS.md said it was wrong.)
+[[tool.importlinter.contracts]]
+name = "Roots does not import entmoot or xylem (no dependency inversion)"
+type = "forbidden"
+# The contracts, every domain and every science library.
+source_modules = ["fangorn.roots.*"]
+forbidden_modules = ["fangorn.entmoot", "fangorn.xylem"]
+# NOTE this catches the IMPORT-level case only. Two servers still reach xylem over
+# HTTP, which no import contract can see: roots-platform-artifacts does catalogue CRUD against
+# /api/v1/datasets (via fangorn.roots.platform.artifacts.xylem, its only consumer), and
+# roots-mlops-capabilities posts one cache-invalidation callback to
+# /api/v1/gateway/servers/{id}/refresh.
+
+[[tool.importlinter.contracts]]
+name = "Platform services do not import Roots"
+type = "forbidden"
+source_modules = [
+    "fangorn.heartwood",
+    "fangorn.warden",
+    "fangorn.xylem",
+    "fangorn.entmoot",
+]
+# The contracts, every domain and every science library.
+forbidden_modules = ["fangorn.roots.*"]

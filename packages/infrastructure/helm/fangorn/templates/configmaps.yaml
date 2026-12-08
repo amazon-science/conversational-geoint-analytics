@@ -1,0 +1,357 @@
+{{/*
+ConfigMaps for Fangorn platform.
+Contains the server registry ConfigMap with server definitions and auth configuration.
+The registration script is now external (scripts/register-servers.sh) and reads from this ConfigMap.
+*/}}
+
+{{- $fullname := include "fangorn.fullname" . -}}
+
+{{/*
+Build servers list for server registry ConfigMap.
+Iterates over all server types and builds a JSON array of enabled, registered servers.
+Each entry's `external` is fangorn.componentExternal of its component (it
+reaches a public host), which register-servers.sh reads to warn, rather than
+fail, when it cannot register that server.
+*/}}
+{{- define "fangorn.serverRegistryServers" -}}
+{{- $root := . -}}
+{{- $fullname := include "fangorn.fullname" $root -}}
+{{- $servers := list -}}
+
+{{- /* ESRI Servers */ -}}
+{{- if $root.Values.roots.esri }}
+{{- range $root.Values.roots.esri.servers }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $root "name" .name)) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "esri"
+  "tool_group" "data-layers"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 30)
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* OGC Servers */ -}}
+{{- if $root.Values.roots.ogc }}
+{{- range $root.Values.roots.ogc.servers }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $root "name" .name)) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "ogc"
+  "tool_group" "data-layers"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 120)
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* Geospatial Servers */ -}}
+{{- if $root.Values.roots.geospatial }}
+{{- range $root.Values.roots.geospatial.servers }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $root "name" .name)) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "geospatial"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 30)
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* Analytics Servers */ -}}
+{{- if $root.Values.roots.analytics }}
+{{- range $root.Values.roots.analytics.servers }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $root "name" .name)) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "analytics"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 30)
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* Location Servers */ -}}
+{{- if $root.Values.roots.location }}
+{{- range $root.Values.roots.location.servers }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $root "name" .name)) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "location"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 30)
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* Text Analysis Servers */ -}}
+{{- if $root.Values.roots.textAnalysis }}
+{{- range $root.Values.roots.textAnalysis.servers }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $root "name" .name)) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "text-analysis"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 30)
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* MLOps Servers (gated by mlops.enabled) */ -}}
+{{- if and (include "fangorn.mlopsEnabled" $root) $root.Values.roots.mlops }}
+{{- range $root.Values.roots.mlops.servers }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $root "name" .name)) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "mlops"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 30)
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* KServe Inference Servers (gated by mlops.enabled) */ -}}
+{{- if and (include "fangorn.mlopsEnabled" $root) $root.Values.roots.kserve }}
+{{- range $root.Values.roots.kserve.servers }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $root "name" .name)) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "kserve"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 30)
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* Artifacts Servers */ -}}
+{{- if $root.Values.roots.artifacts }}
+{{- range $root.Values.roots.artifacts.servers }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $root "name" .name)) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "artifacts"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 30)
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* Spatial Analytics Servers */ -}}
+{{- if $root.Values.roots.spatialAnalytics }}
+{{- range $root.Values.roots.spatialAnalytics.servers }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $root "name" .name)) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "spatial-analytics"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 30)
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* Capabilities Server (invokable ML capabilities) — gated by the
+       effective MLOps switch, same as the Deployment in mcp-servers.yaml, so
+       a lite deploy never advertises a capabilities server that isn't there */ -}}
+{{- if and (include "fangorn.mlopsEnabled" $root) $root.Values.roots.capabilities }}
+{{- range $root.Values.roots.capabilities.servers }}
+{{- if and (or (not (hasKey . "enabled")) .enabled) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- /* self_publishing: this server builds its tool set at runtime —
+       RegisterCapability mutates its live tool list — so it needs the
+       non-admin refresh path (POST /servers/{id}/refresh/self) to publish the
+       change. Declared here rather than hardcoded in Xylem so the set of
+       servers a non-admin may refresh is visible configuration. */ -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "capabilities"
+  "tool_group" "capabilities"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 30)
+  "self_publishing" true
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* STAC Servers */ -}}
+{{- if $root.Values.roots.stac }}
+{{- range $root.Values.roots.stac.servers }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $root "name" .name)) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "stac"
+  "tool_group" "data-layers"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 30)
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* OpenSearch Servers */ -}}
+{{- if $root.Values.roots.opensearch }}
+{{- range $root.Values.roots.opensearch.servers }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $root "name" .name)) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "opensearch"
+  "tool_group" "data-layers"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 30)
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- if $root.Values.roots.openapi }}
+{{- range $root.Values.roots.openapi.servers }}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $root "name" .name)) (or (not (hasKey . "register")) .register) }}
+{{- $port := .port | default 8000 -}}
+{{- $server := dict
+  "id" .name
+  "name" (.displayName | default .name)
+  "type" "openapi"
+  "tool_group" "data-layers"
+  "endpoint" (printf "http://%s-%s:%d/mcp" $fullname .name (int $port))
+  "routePath" (.routePath | default .name)
+  "waitTimeout" (.waitTimeout | default 30)
+-}}
+{{- $servers = append $servers $server -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- range $servers -}}
+{{- $_ := set . "external" (eq (include "fangorn.componentExternal" (dict "root" $root "name" .id)) "true") -}}
+{{- end -}}
+{{- toJson $servers -}}
+{{- end -}}
+
+{{/*
+Build config.json for server registry ConfigMap.
+Contains auth provider settings and gateway configuration.
+*/}}
+{{- define "fangorn.serverRegistryConfig" -}}
+{{- $root := . -}}
+{{- $fullname := include "fangorn.fullname" $root -}}
+{{- $config := dict
+  "xylemUrl" (printf "http://%s-xylem:8000" $fullname)
+  "wardenUrl" (include "fangorn.wardenUrl" $root)
+  "authProvider" $root.Values.externalAuth.provider
+-}}
+
+{{- /* Add S3 bucket for dataset registration */ -}}
+{{- $config = merge $config (dict "s3Bucket" $root.Values.objectStorage.bucket) -}}
+
+{{- /* Add provider-specific configuration */ -}}
+{{- if eq $root.Values.externalAuth.provider "keycloak" }}
+{{- $keycloak := dict
+  "url" $root.Values.externalAuth.keycloak.url
+  "realm" $root.Values.externalAuth.keycloak.realm
+  "clientId" "fangorn-api"
+-}}
+{{- $config = merge $config (dict "keycloak" $keycloak) -}}
+{{- else if eq $root.Values.externalAuth.provider "cognito" }}
+{{- $cognito := dict
+  "region" $root.Values.externalAuth.cognito.region
+  "userPoolId" $root.Values.externalAuth.cognito.userPoolId
+  "clientId" $root.Values.externalAuth.cognito.clientId
+  "machineClientId" ($root.Values.externalAuth.cognito.machineClientId | default $root.Values.externalAuth.cognito.clientId)
+  "domain" $root.Values.externalAuth.cognito.domain
+-}}
+{{- $config = merge $config (dict "cognito" $cognito) -}}
+{{- end }}
+
+{{- toJson $config -}}
+{{- end -}}
+
+---
+# =============================================================================
+# Server Registry ConfigMap
+# =============================================================================
+# Contains server definitions and auth configuration as JSON for external tools.
+# The unified registration script (scripts/register-servers.sh) reads from this.
+#
+# Usage:
+#   kubectl get configmap {{ $fullname }}-server-registry -n fangorn-platform \
+#     -o jsonpath='{.data.servers\.json}' | jq '.[]'
+#   kubectl get configmap {{ $fullname }}-server-registry -n fangorn-platform \
+#     -o jsonpath='{.data.config\.json}' | jq '.'
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-server-registry
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+data:
+  # Server definitions as JSON array
+  # Each server includes: id, name, type, endpoint, routePath, waitTimeout, external
+  servers.json: |
+    {{ include "fangorn.serverRegistryServers" . }}
+  # Auth and gateway configuration
+  # Includes: authProvider, xylemUrl, and provider-specific settings
+  config.json: |
+    {{ include "fangorn.serverRegistryConfig" . }}

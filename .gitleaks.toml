@@ -1,0 +1,37 @@
+# Gitleaks configuration for Fangorn
+# Suppresses false positives from test fixtures, doc examples, and config defaults
+
+title = "Fangorn Gitleaks Config"
+
+[allowlist]
+
+paths = [
+    # Test files with dummy credentials for unit testing
+    '''src/xylem/tests/workspace/test_postgres\.py''',
+    '''src/xylem/tests/test_resources\.py''',
+    '''src/entmoot/tests/test_api\.py''',
+    '''src/warden/tests/test_config\.py''',
+    '''src/entmoot/tests/infrastructure/test_postgres_store_validation\.py''',
+
+    # SecretStr config defaults (Pydantic masked fields, not real secrets)
+    '''src/entmoot/fangorn/entmoot/config\.py''',
+    '''src/entmoot/tests/infrastructure/test_chat_store\.py''',
+    '''src/heartwood/tests/iceberg/test_catalog\.py''',
+
+    # Docstrings and documentation with example values
+    '''src/xylem/fangorn/xylem/infrastructure/persistence/postgres_metadata\.py''',
+    '''docs/api/mcp-tools\.md''',
+    '''docs/infrastructure/production\.md''',
+    '''docs/platform/xylem/workspace\.md''',
+    '''docs/platform/xylem/gateway\.md''',
+    '''docs/platform/xylem/datastore\.md''',
+
+    # Design doc with truncated key placeholder (Secrets Manager structure diagram)
+    '''docs/roadmap/designs/platform-pki-signing-infrastructure\.md''',
+
+    # Helm auth chart realm config (dev-only demo credentials)
+    '''packages/infrastructure/helm/auth/templates/realm-import\.yaml''',
+
+    # Historical file (no longer exists in working tree)
+    '''docker-compose\.yml''',
+]

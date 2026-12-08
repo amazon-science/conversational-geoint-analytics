@@ -1,0 +1,864 @@
+# Local development values for Fangorn
+# Use with: helm install fangorn ./helm/fangorn -f clusters/local/values.yaml
+#
+# Prerequisites:
+#   - Docker Desktop with Kubernetes enabled
+#   - Envoy Gateway installed (make gateway)
+#   - KServe installed (make infrastructure)
+#   - fangorn-data chart deployed (make dev-infra)
+#   - fangorn-auth chart deployed (make dev-auth)
+
+global:
+  imagePullPolicy: Never
+  imageTag: dev
+  logLevel: DEBUG
+  deployStrategy: Recreate
+  # Local images - no ECR
+  pythonRepository: fangorn-python
+  predictorRepository: fangorn-predictor
+  uiRepository: fangorn-ui
+
+# Local Keycloak for auth
+externalAuth:
+  provider: keycloak
+  keycloak:
+    url: http://fangorn-auth-keycloak.fangorn-auth.svc.cluster.local:8080
+    issuerUrl: http://localhost:8080
+    realm: fangorn
+
+# CORS for local dev
+cors:
+  externalOrigin: http://localhost:3000
+  additionalOrigins: "http://localhost:8080"
+  allowAll: false
+
+# Local PostgreSQL (from the fangorn-data chart)
+# Superuser for db-init job
+database:
+  superuserSecretName: fangorn-db-superuser
+  host: fangorn-data-postgresql.fangorn-platform.svc.cluster.local
+  port: 5432
+  name: fangorn
+
+# Valkey provided by the fangorn-data chart (mode=off, explicit URL)
+valkey:
+  mode: "off"
+  url: "redis://fangorn-data-valkey:6379"
+
+# Database init job enabled for local dev
+dbInit:
+  enabled: true
+
+# Deployment PROFILE. config/components.yaml defaults the heavy subsystems OFF,
+# and every consumer AND-gates on it, so local dev has to opt in the same way
+# integ and review do. Without this block the `mlops:` section below is inert:
+# install-operators.sh skips KServe entirely, and the chart renders no MLflow,
+# roots-mlops-training, roots-mlops-kserve or roots-mlops-capabilities — a silent local-only loss of
+# the whole SEADS/predictor path, which is developed and tested here.
+# streaming stays off: local dev runs no Flink ingest or Spark compaction.
+features:
+  mlops: {enabled: true}
+
+# MLOps — enable full ML lifecycle stack (MLflow, roots-mlops-training, RBAC, etc.)
+mlops:
+  enabled: true
+  reaper:
+    pendingThresholdMinutes: 5
+  mlflow:
+    image:
+      repository: fangorn-python
+      tag: dev
+    args:
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "5000"
+      - "--allowed-hosts"
+      - "*"
+    database:
+      secretName: mlflow-db-credentials
+    env:
+      MLFLOW_S3_ARTIFACT_ROOT: ""  # Set via Makefile --set
+    awsCredentials:
+      enabled: true
+      secretName: aws-credentials
+    resources:
+      requests:
+        memory: "1Gi"
+        cpu: "500m"
+      limits:
+        memory: "2Gi"
+        cpu: "1000m"
+
+# Real AWS S3 for local development
+# Uses AWS credentials from aws-credentials secret
+objectStorage:
+  endpoint: ""  # Empty = use real AWS S3
+  bucket: ""    # Set via Makefile --set objectStorage.bucket=$S3_BUCKET
+  region: ""    # Set via Makefile --set objectStorage.region=$S3_REGION
+  useAwsCredentialsSecret: true
+  # Local k3s may turn scopedCredentials on without a reader role: readers then
+  # use the pod's own credentials (no S3-enforced isolation). Set
+  # readerRoleArn to a dev reader role for the real boundary.
+  allowLocalCredentials: true
+
+# Iceberg storage for all Roots MCP servers
+# Catalog URI from xylem-db-credentials secret, warehouse derived from objectStorage.bucket
+icebergStorage:
+  enabled: true
+  secretName: xylem-db-credentials
+  secretKey: POSTGRES_DSN
+
+# =============================================================================
+# UI - Next.js dev server with HMR
+# =============================================================================
+
+ui:
+  image:
+    repository: fangorn-ui
+    tag: dev
+  port: 3000
+  hotReload:
+    enabled: true
+  env:
+    NEXT_PUBLIC_ENTMOOT_URL: /entmoot
+    NEXT_PUBLIC_MLFLOW_URL: /mlflow
+    NEXT_PUBLIC_GRAFANA_URL: /grafana
+    # Banner is off by default; set NEXT_PUBLIC_BANNER_TEXT (and optionally
+    # _COLOR, _FOOTER) to show one — see packages/ui/app/.env.example.
+    WATCHPACK_POLLING: "true"
+    WATCHPACK_POLLING_INTERVAL: "1000"
+    CHOKIDAR_USEPOLLING: "true"
+    CHOKIDAR_INTERVAL: "1000"
+    NEXT_PRIVATE_TURBO_TASKS_DISABLE_PERSISTENT_CACHING: "true"
+    # Keycloak auth config
+    NEXT_PUBLIC_DEFAULT_AUTH_PROVIDER: keycloak
+    NEXT_PUBLIC_KEYCLOAK_URL: http://localhost:8080
+    NEXT_PUBLIC_KEYCLOAK_REALM: fangorn
+    NEXT_PUBLIC_KEYCLOAK_CLIENT_ID: fangorn-ui
+    KEYCLOAK_CLIENT_SECRET: fangorn-ui-secret
+    # Server-side token exchange uses in-cluster Keycloak service DNS.
+    KEYCLOAK_INTERNAL_URL: http://fangorn-auth-keycloak.fangorn-auth.svc.cluster.local:8080
+    WARDEN_SERVICE_TOKEN_URL: http://fangorn-auth-keycloak.fangorn-auth.svc.cluster.local:8080/realms/fangorn/protocol/openid-connect/token
+    WARDEN_SERVICE_CLIENT_ID: fangorn-api
+    WARDEN_SERVICE_CLIENT_SECRET: fangorn-api-secret
+    # Auth essentials.
+    # JWT_SECRET is NOT committed here — helm-deploy-fangorn.sh (MODE=local)
+    # injects it via --set from .env, or generates an ephemeral one per deploy
+    # when unset. The UI fails closed if it is ever absent (better-auth-server.ts).
+    BETTER_AUTH_URL: http://localhost:3000
+    NEXT_PUBLIC_APP_URL: http://localhost:3000
+    # Test-seed is the E2E suite's only session-acquisition strategy — the
+    # Playwright setup project POSTs /api/auth/test-seed in every environment.
+    ENABLE_TEST_SEED: "true"
+    # Shared secret gating /api/auth/test-seed (x-test-seed-secret header) —
+    # the endpoint mints ADMIN sessions, so the enable flag alone is not an
+    # auth boundary. Plain dev value; must match the
+    # Playwright helper's local default in
+    # packages/ui/app/tests/e2e/auth.setup.ts so `npm run test:e2e` against
+    # `make dev` needs no extra setup.
+    TEST_SEED_SECRET: fangorn-dev-test-seed-secret-do-not-use-in-production!
+  resources:
+    requests:
+      memory: "2Gi"
+      cpu: "1000m"
+    limits:
+      memory: "4Gi"
+      cpu: "2000m"
+
+# =============================================================================
+# Core Services - Hot reload via uvicorn --reload
+# =============================================================================
+
+warden:
+  env:
+    WARDEN_DEBUG: "true"
+  # Vend service tokens to the worker + scheduler via Kubernetes TokenReview
+  # (they present their projected ServiceAccount token instead of an IdP client
+  # secret). Required for scheduled execution to authenticate to Warden in local
+  # dev. Grants Warden's SA the system:auth-delegator ClusterRole.
+  serviceToken:
+    enabled: true
+  image:
+    repository: fangorn-python
+    tag: dev
+  database:
+    secretName: warden-db-credentials
+  args:
+    - "fangorn.warden.api.main:create_app"
+    - "--factory"
+    - "--host"
+    - "0.0.0.0"
+    - "--port"
+    - "8010"
+    - "--reload"
+    - "--reload-dir"
+    - "/app/src/heartwood"
+    - "--reload-dir"
+    - "/app/src/warden"
+  hotReload:
+    enabled: true
+  resources:
+    requests:
+      memory: "256Mi"
+      # 250m (not 200m) keeps cpu within the 2.0x requests:limits skew bound
+      # (test_resource_skew), matching memory's 256/512 = 2.0x.
+      cpu: "250m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+
+xylem:
+  image:
+    repository: fangorn-python
+    tag: dev
+  database:
+    secretName: xylem-db-credentials
+  args:
+    - "fangorn.xylem.api.rest.main:create_app"
+    - "--factory"
+    - "--host"
+    - "0.0.0.0"
+    - "--port"
+    - "8000"
+    - "--reload"
+    - "--reload-dir"
+    - "/app/src/heartwood"
+    - "--reload-dir"
+    - "/app/src/warden"
+    - "--reload-dir"
+    - "/app/src/xylem"
+  hotReload:
+    enabled: true
+  env:
+    XYLEM_MCP_INVOCATION_TIMEOUT: "1200"
+    # ``pool_size`` must be ≥ 5 so a single agent turn
+    # can't self-deadlock. ``memory_limit_gb >= 1`` is the floor for
+    # geospatial queries. Pool×memory = 5 GB needs a 6.5 GB pod budget;
+    # pool×threads (5) fits in 2 CPU cores at 3× oversubscription.
+    # Validated by packages/infrastructure/helm/tests/test_duckdb_sizing.py.
+    XYLEM_DUCKDB_POOL_SIZE: "5"
+    XYLEM_DUCKDB_THREAD_LIMIT: "1"
+    XYLEM_DUCKDB_MEMORY_LIMIT_GB: "1"
+  # Shrink the production-sized 4-CPU / 8GiB request to something a
+  # single-node k3s cluster can schedule, while keeping enough headroom
+  # for the pool above. Prod values target EKS where 4 CPUs is fine.
+  resources:
+    requests:
+      memory: "7Gi"
+      cpu: "2"
+    limits:
+      memory: "8Gi"
+      cpu: "2"
+
+entmoot:
+  image:
+    repository: fangorn-python
+    tag: dev
+  database:
+    secretName: entmoot-db-credentials
+  args:
+    - "fangorn.entmoot.api.main:create_app"
+    - "--factory"
+    - "--host"
+    - "0.0.0.0"
+    - "--port"
+    - "8020"
+    - "--reload"
+    - "--reload-dir"
+    - "/app/src/heartwood"
+    - "--reload-dir"
+    - "/app/src/warden"
+    - "--reload-dir"
+    - "/app/src/xylem"
+    - "--reload-dir"
+    - "/app/src/entmoot"
+  hotReload:
+    enabled: true
+  # Script sandbox cell timeout — 20 min. The default (30s) is a
+  # conservative webserver guard, but a saved script legitimately runs for
+  # minutes. Must go in ``entmoot.env`` (not ``entmootWorker.extraEnv``)
+  # because the chart's worker template inherits env from ``entmoot.env``;
+  # ``entmootWorker.extraEnv`` is not read today.
+  env:
+    ENTMOOT_SANDBOX_TIMEOUT_MS: "1200000"
+  awsCredentials:
+    enabled: true
+    secretName: aws-credentials
+  openaiCompatible:
+    modelIds: ["llama3.2-3b"]
+    probeReadTimeout: 240
+    apiKeySecret:
+      name: litellm-dev-secret
+      key: master-key
+
+# Workers hot reload via hostPath mounts (safe on Linux; disable on Docker Desktop/macOS due to VirtioFS subPath corruption)
+entmootWorker:
+  concurrency: 8
+  hotReload:
+    enabled: true
+
+# Script scheduler — the CronJob (entmoot-scheduler) that fires scripts put on a
+# cron via the sandbox ``scripts.schedule(...)`` verb. Without it a schedule is a
+# no-op: the script gets a cron but nothing ever fires it. Chart default is off;
+# enabled here so scheduled execution works end-to-end in local dev.
+scriptScheduler:
+  enabled: true
+
+# =============================================================================
+# OpenAI-compatible LLM path — self-hosted model via Ollama + LiteLLM
+# =============================================================================
+# Off by default locally: Ollama takes 4-6Gi and pulls ~2 GB of weights on every
+# pod start. Opt in by setting both ollama.enabled and litellm.enabled to true
+# (e.g. in a values override); the review slots run them for the components llm
+# CI leg.
+ollama:
+  enabled: false
+  model: "llama3.2:3b"
+
+litellm:
+  enabled: false
+  config: |
+    model_list:
+      - model_name: llama3.2-3b
+        litellm_params:
+          model: openai/llama3.2:3b
+          api_base: http://fangorn-ollama:11434/v1
+          api_key: "ollama"  # pragma: allowlist secret
+          request_timeout: 600
+    litellm_settings:
+      drop_params: true
+      callbacks: ["otel"]
+  envFromSecret:
+    name: litellm-dev-secret
+    keys:
+      - { env: LITELLM_MASTER_KEY, key: master-key }
+  extraEgress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: ollama
+      ports:
+        - { protocol: TCP, port: 11434 }
+
+# =============================================================================
+# Roots MCP Servers - External Integrations for Local Development
+# =============================================================================
+# External integrations (ESRI, OGC) are defined per-environment.
+# Internal services (geospatial, analytics) inherit from base values.yaml
+# but we override defaults here for hot reload.
+# =============================================================================
+
+roots:
+  # ---------------------------------------------------------------------------
+  # ESRI ArcGIS MCP Servers (External Integration)
+  # ---------------------------------------------------------------------------
+  esri:
+    defaults:
+      hotReload:
+        enabled: true
+        command: ["uvicorn"]
+        args:
+          - "fangorn.roots.geospatial.esri.server:create_app"
+          - "--factory"
+          - "--host"
+          - "0.0.0.0"
+          - "--port"
+          - "8000"
+          - "--reload"
+          - "--reload-dir"
+          - "/app/src/heartwood"
+          - "--reload-dir"
+          - "/app/src/roots"
+          - "--reload-dir"
+          - "/app/packages/roots/geospatial"
+      # AWS credentials for S3 operations (real S3; bucket from .env S3_BUCKET)
+      awsCredentials:
+        enabled: true
+        secretName: aws-credentials
+    servers:
+      - name: roots-geospatial-esri-1
+        displayName: "ESRI Server 1"
+        routePath: esri-1
+        env:
+          ROOTS_ESRI_SERVER_NAME: roots-geospatial-esri-1
+          # See clusters/review/values.yaml for why service_urls bypasses
+          # the directory crawl. Same upstream, same gating problem.
+          ROOTS_ESRI_SERVICES_ENDPOINT: https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/
+          ROOTS_ESRI_SERVICE_URLS: >-
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/USGS_Seismic_Data_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/USA_Wildfires_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/Active_Hurricanes_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/Recent_Hurricanes_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/ASAM_events_V1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/NWS_Watches_Warnings_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/Air_Quality_PM25_Latest_Results/FeatureServer
+          ROOTS_ESRI_TRANSPORT: streamable-http
+          ROOTS_ESRI_HOST: "0.0.0.0"
+
+      - name: roots-geospatial-esri-2
+        displayName: "ESRI Server 2"
+        routePath: esri-2
+        env:
+          ROOTS_ESRI_SERVER_NAME: roots-geospatial-esri-2
+          ROOTS_ESRI_SERVICES_ENDPOINT: https://mapservices.weather.noaa.gov/vector/rest/services/
+          ROOTS_ESRI_TRANSPORT: streamable-http
+          ROOTS_ESRI_HOST: "0.0.0.0"
+
+  # ---------------------------------------------------------------------------
+  # OGC WFS/WMS MCP Servers (External Integration)
+  # ---------------------------------------------------------------------------
+  ogc:
+    defaults:
+      hotReload:
+        enabled: true
+        command: ["uvicorn"]
+        args:
+          - "fangorn.roots.geospatial.ogc.server:create_app"
+          - "--factory"
+          - "--host"
+          - "0.0.0.0"
+          - "--port"
+          - "8000"
+          - "--reload"
+          - "--reload-dir"
+          - "/app/src/heartwood"
+          - "--reload-dir"
+          - "/app/src/roots"
+          - "--reload-dir"
+          - "/app/packages/roots/geospatial"
+      # AWS credentials for S3 operations (real S3; bucket from .env S3_BUCKET)
+      awsCredentials:
+        enabled: true
+        secretName: aws-credentials
+    servers:
+      - name: roots-geospatial-ogc-usgs
+        displayName: "USGS National Map (Transportation)"
+        routePath: ogc-usgs
+        waitTimeout: 120
+        env:
+          ROOTS_OGC_SERVER_NAME: roots-geospatial-ogc-usgs
+          # 2026-06-26: the USGS govunits WFS (.../govunits/MapServer/WFSServer)
+          # began returning HTTP 400 — a per-MapServer breakage, NOT a host
+          # outage. Other services on the same host are healthy, so we stay on
+          # USGS National Map and use the transportation service (8 US layers:
+          # Interstate, US_Route, Railroad, ...). Restore govunits when it
+          # recovers. See docs/investigations/2026-06-26-usgs-wfs-outage.md
+          ROOTS_OGC_WFS_URL: https://carto-wfs.nationalmap.gov/arcgis/services/transportation/MapServer/WFSServer
+          ROOTS_OGC_TRANSPORT: streamable-http
+          ROOTS_OGC_HOST: "0.0.0.0"
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "1000m"
+          limits:
+            memory: "2Gi"
+            cpu: "2000m"
+
+      - name: roots-geospatial-ogc-noaa
+        displayName: "NOAA Weather Hazards"
+        routePath: ogc-noaa
+        waitTimeout: 120
+        env:
+          ROOTS_OGC_SERVER_NAME: roots-geospatial-ogc-noaa
+          ROOTS_OGC_WFS_URL: https://opengeo.ncep.noaa.gov/geoserver/wwa/hazards/wfs
+          # Akamai caches NOAA's pages ~2 min; read past it (see roots/ogc README)
+          ROOTS_OGC_WFS_BYPASS_CDN_CACHE: "true"
+          ROOTS_OGC_TRANSPORT: streamable-http
+          ROOTS_OGC_HOST: "0.0.0.0"
+
+  # ---------------------------------------------------------------------------
+  # Geospatial Analytics MCP Server (Internal - hot reload override)
+  # ---------------------------------------------------------------------------
+  geospatial:
+    defaults:
+      hotReload:
+        enabled: true
+        command: ["uvicorn"]
+        args:
+          - "fangorn.roots.geospatial.geoprocessing.server:create_app"
+          - "--factory"
+          - "--host"
+          - "0.0.0.0"
+          - "--port"
+          - "8000"
+          - "--reload"
+          - "--reload-dir"
+          - "/app/src/heartwood"
+          - "--reload-dir"
+          - "/app/src/roots"
+          - "--reload-dir"
+          - "/app/packages/roots/geospatial"
+      # AWS credentials for S3 operations
+      awsCredentials:
+        enabled: true
+        secretName: aws-credentials
+
+  # ---------------------------------------------------------------------------
+  # Analytics MCP Server (Internal - hot reload override)
+  # ---------------------------------------------------------------------------
+  analytics:
+    defaults:
+      hotReload:
+        enabled: true
+        command: ["uvicorn"]
+        args:
+          - "fangorn.roots.platform.analytics.server:create_app"
+          - "--factory"
+          - "--host"
+          - "0.0.0.0"
+          - "--port"
+          - "8000"
+          - "--reload"
+          - "--reload-dir"
+          - "/app/src/heartwood"
+          - "--reload-dir"
+          - "/app/src/roots"
+          - "--reload-dir"
+          - "/app/packages/roots/platform"
+      # AWS credentials for S3/DuckDB operations
+      awsCredentials:
+        enabled: true
+        secretName: aws-credentials
+      resources:
+        requests:
+          memory: "2Gi"
+          cpu: "500m"
+        limits:
+          memory: "4Gi"
+          cpu: "1000m"
+
+  # ---------------------------------------------------------------------------
+  # Location MCP Server (Internal - hot reload + AWS credentials override)
+  # ---------------------------------------------------------------------------
+  location:
+    defaults:
+      hotReload:
+        enabled: true
+        command: ["uvicorn"]
+        args:
+          - "fangorn.roots.geospatial.location.server:create_app"
+          - "--factory"
+          - "--host"
+          - "0.0.0.0"
+          - "--port"
+          - "8000"
+          - "--reload"
+          - "--reload-dir"
+          - "/app/src/heartwood"
+          - "--reload-dir"
+          - "/app/src/roots"
+          - "--reload-dir"
+          - "/app/packages/roots/geospatial"
+      awsCredentials:
+        enabled: true
+        secretName: aws-credentials
+        # No envPrefix - uses standard AWS_ environment variables
+
+  # ---------------------------------------------------------------------------
+  # Text Analysis MCP Server (External - hot reload + AWS credentials override)
+  # ---------------------------------------------------------------------------
+  textAnalysis:
+    defaults:
+      hotReload:
+        enabled: true
+        command: ["uvicorn"]
+        args:
+          - "fangorn.roots.text.documents.server:create_app"
+          - "--factory"
+          - "--host"
+          - "0.0.0.0"
+          - "--port"
+          - "8000"
+          - "--reload"
+          - "--reload-dir"
+          - "/app/src/heartwood"
+          - "--reload-dir"
+          - "/app/src/roots"
+          - "--reload-dir"
+          - "/app/packages/roots/text"
+      awsCredentials:
+        enabled: true
+        secretName: aws-credentials
+        # No envPrefix - uses standard AWS_ environment variables
+
+  # ---------------------------------------------------------------------------
+  # MLOps MCP Server (Internal - hot reload + AWS credentials override)
+  # ---------------------------------------------------------------------------
+  mlops:
+    defaults:
+      hotReload:
+        enabled: true
+        command: ["uvicorn"]
+        args:
+          - "fangorn.roots.mlops.training.server:create_app"
+          - "--factory"
+          - "--host"
+          - "0.0.0.0"
+          - "--port"
+          - "8000"
+          - "--reload"
+          - "--reload-dir"
+          - "/app/src/heartwood"
+          - "--reload-dir"
+          - "/app/src/roots"
+          - "--reload-dir"
+          - "/app/packages/roots/mlops"
+      awsCredentials:
+        enabled: true
+        secretName: aws-credentials
+    servers:
+      - name: roots-mlops-training
+        displayName: "MLOps"
+        routePath: mlops
+        port: 8000
+        waitTimeout: 30
+        env:
+          ROOTS_MLOPS_SERVER_NAME: roots-mlops-training
+          ROOTS_MLOPS_HOST: "0.0.0.0"
+          ROOTS_MLOPS_PORT: "8000"
+          ROOTS_MLOPS_S3_PREFIX: xylem
+          ROOTS_MLOPS_TRAINING_AWS_SECRET: aws-credentials
+          # Single node: a second predictor replica adds memory, not availability.
+          ROOTS_MLOPS_PREDICTOR_MIN_REPLICAS: "1"
+          OTEL_SERVICE_NAME: roots-mlops-training
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+
+  # ---------------------------------------------------------------------------
+  # KServe Inference MCP Server (Internal - hot reload + AWS credentials override)
+  # ---------------------------------------------------------------------------
+  kserve:
+    defaults:
+      hotReload:
+        enabled: true
+        command: ["uvicorn"]
+        args:
+          - "fangorn.roots.mlops.kserve.server:create_app"
+          - "--factory"
+          - "--host"
+          - "0.0.0.0"
+          - "--port"
+          - "8000"
+          - "--reload"
+          - "--reload-dir"
+          - "/app/src/heartwood"
+          - "--reload-dir"
+          - "/app/src/roots"
+          - "--reload-dir"
+          - "/app/packages/roots/mlops"
+      awsCredentials:
+        enabled: true
+        secretName: aws-credentials
+    servers:
+      - name: roots-mlops-kserve
+        displayName: "KServe Inference"
+        routePath: kserve
+        port: 8000
+        waitTimeout: 30
+        env:
+          ROOTS_KSERVE_SERVER_NAME: roots-mlops-kserve
+          ROOTS_KSERVE_HOST: "0.0.0.0"
+          ROOTS_KSERVE_PORT: "8000"
+          ROOTS_KSERVE_S3_PREFIX: xylem
+          ROOTS_KSERVE_NAMESPACE: fangorn-mlops
+          OTEL_SERVICE_NAME: roots-mlops-kserve
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "1000m"
+
+  # ---------------------------------------------------------------------------
+  # Spatial Analytics MCP Server (Internal - hot reload + AWS credentials)
+  # ---------------------------------------------------------------------------
+  spatialAnalytics:
+    defaults:
+      hotReload:
+        enabled: true
+        command: ["uvicorn"]
+        args:
+          - "fangorn.roots.geospatial.spatial_analytics.server:create_app"
+          - "--factory"
+          - "--host"
+          - "0.0.0.0"
+          - "--port"
+          - "8000"
+          - "--reload"
+          - "--reload-dir"
+          - "/app/src/heartwood"
+          - "--reload-dir"
+          - "/app/src/roots"
+          - "--reload-dir"
+          - "/app/packages/roots/geospatial"
+      awsCredentials:
+        enabled: true
+        secretName: aws-credentials
+
+
+  # ---------------------------------------------------------------------------
+  # Artifacts MCP Server (hot reload + AWS credentials override)
+  # ---------------------------------------------------------------------------
+  artifacts:
+    defaults:
+      hotReload:
+        enabled: true
+        command: ["uvicorn"]
+        args:
+          - "fangorn.roots.platform.artifacts.server:create_app"
+          - "--factory"
+          - "--host"
+          - "0.0.0.0"
+          - "--port"
+          - "8000"
+          - "--reload"
+          - "--reload-dir"
+          - "/app/src/heartwood"
+          - "--reload-dir"
+          - "/app/src/roots"
+          - "--reload-dir"
+          - "/app/packages/roots/platform"
+      awsCredentials:
+        enabled: true
+        secretName: aws-credentials
+
+  # ---------------------------------------------------------------------------
+  # STAC Catalog MCP Servers (hot reload + AWS credentials override)
+  # ---------------------------------------------------------------------------
+  stac:
+    defaults:
+      hotReload:
+        enabled: true
+        command: ["uvicorn"]
+        args:
+          - "fangorn.roots.geospatial.stac.server:create_app"
+          - "--factory"
+          - "--host"
+          - "0.0.0.0"
+          - "--port"
+          - "8000"
+          - "--reload"
+          - "--reload-dir"
+          - "/app/src/heartwood"
+          - "--reload-dir"
+          - "/app/src/roots"
+          - "--reload-dir"
+          - "/app/packages/roots/geospatial"
+      awsCredentials:
+        enabled: true
+        secretName: aws-credentials
+      # Single-node k3s is request-bound: keep the 1Gi limit but request
+      # only 512Mi so adding headroom does not unschedule other pods.
+      resources:
+        requests:
+          memory: "512Mi"
+    servers:
+      - name: roots-geospatial-stac
+        displayName: "STAC Catalog (Earth Search)"
+        routePath: stac
+        port: 8000
+        waitTimeout: 60
+        env:
+          ROOTS_STAC_SERVER_NAME: roots-geospatial-stac
+          ROOTS_STAC_HOST: "0.0.0.0"
+          ROOTS_STAC_PORT: "8000"
+          ROOTS_STAC_S3_PREFIX: xylem
+          ROOTS_STAC_CATALOG_URL: "https://earth-search.aws.element84.com/v1"
+          OTEL_SERVICE_NAME: roots-geospatial-stac
+
+  # ---------------------------------------------------------------------------
+  # Generic OpenAPI MCP Server (hot reload + AWS credentials override)
+  # ---------------------------------------------------------------------------
+  # Local demo instance points at the public Swagger Petstore v3 spec. Its
+  # spec `servers[]` entry is the relative path `/api/v3`, so we pin the real
+  # origin via BASE_URL_OVERRIDE. Read-only mount (GET only) for a safe demo.
+  openapi:
+    defaults:
+      hotReload:
+        enabled: true
+        command: ["uvicorn"]
+        args:
+          - "fangorn.roots.connectors.openapi.server:create_app"
+          - "--factory"
+          - "--host"
+          - "0.0.0.0"
+          - "--port"
+          - "8000"
+          - "--reload"
+          - "--reload-dir"
+          - "/app/src/heartwood"
+          - "--reload-dir"
+          - "/app/src/roots"
+          - "--reload-dir"
+          - "/app/packages/roots/connectors"
+      awsCredentials:
+        enabled: true
+        secretName: aws-credentials
+    servers:
+      - name: roots-connectors-openapi
+        displayName: "Petstore (OpenAPI demo)"
+        routePath: openapi
+        port: 8000
+        waitTimeout: 60
+        env:
+          ROOTS_OPENAPI_SERVER_NAME: roots-connectors-openapi
+          ROOTS_OPENAPI_DISPLAY_NAME: "Petstore (OpenAPI demo)"
+          ROOTS_OPENAPI_HOST: "0.0.0.0"
+          ROOTS_OPENAPI_PORT: "8000"
+          ROOTS_OPENAPI_S3_PREFIX: xylem
+          ROOTS_OPENAPI_SPEC_URL: "https://petstore3.swagger.io/api/v3/openapi.json"
+          ROOTS_OPENAPI_BASE_URL_OVERRIDE: "https://petstore3.swagger.io/api/v3"
+          ROOTS_OPENAPI_AUTH_TYPE: "none"
+          ROOTS_OPENAPI_INCLUDE_METHODS: "get"
+          OTEL_SERVICE_NAME: roots-connectors-openapi
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "250m"
+
+  # ---------------------------------------------------------------------------
+  # Capabilities MCP Server (hot reload + AWS credentials override)
+  # ---------------------------------------------------------------------------
+  # The chart's ``capabilities`` typeDefault already runs uvicorn; this
+  # override replaces ``args`` so the local pod adds ``--reload`` and
+  # watches the heartwood + roots source directories. ``hotReload.enabled``
+  # on its own only toggles the volumeMounts that expose the host source
+  # at ``/app/src`` — the flags that make uvicorn actually watch for
+  # changes live on ``args`` (chart merge order: server > defaults >
+  # typeDefaults).
+  capabilities:
+    defaults:
+      args:
+        - "fangorn.roots.mlops.capabilities.server:create_app"
+        - "--factory"
+        - "--host"
+        - "0.0.0.0"
+        - "--port"
+        - "8000"
+        - "--reload"
+        - "--reload-dir"
+        - "/app/src/heartwood"
+        - "--reload-dir"
+        - "/app/src/roots"
+        - "--reload-dir"
+        - "/app/packages/roots/mlops"
+      hotReload:
+        enabled: true
+      awsCredentials:
+        enabled: true
+        secretName: aws-credentials
+
+# Observability enabled for local debugging
+observability:
+  enabled: true
+  otelEndpoint: http://otel-collector.fangorn-observability.svc.cluster.local:4317

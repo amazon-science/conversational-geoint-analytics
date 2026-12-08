@@ -1,0 +1,12 @@
+# Grafana datasource provisioning for Fangorn development
+# Auto-configures Tempo as the trace datasource
+
+apiVersion: 1
+
+datasources:
+  - name: Tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    isDefault: true
+    editable: false

@@ -1,0 +1,149 @@
+# =============================================================================
+# Docker Ignore - Exclude files from Docker build context
+# =============================================================================
+
+# Git
+.git
+.gitignore
+
+# Documentation
+docs/
+*.md
+!README.md
+!.agents/agents/*.md
+!.agents/skills/*/SKILL.md
+!AGENTS.md
+!Makefile
+*.rst
+mkdocs.yml
+
+# Infrastructure — not needed inside runtime containers (CDK, Helm, scripts)
+# Exception: dev image needs the full infrastructure tree for build/publish/deploy
+packages/infrastructure/
+!packages/infrastructure/aws/
+!packages/infrastructure/docker/
+!packages/infrastructure/helm/
+!packages/infrastructure/clusters/
+!packages/infrastructure/scripts/
+!packages/infrastructure/config/
+!packages/infrastructure/operator-versions.env
+!packages/infrastructure/first-party-images.env
+
+# UI — exclude from Python builds, re-include paths needed by UI Dockerfile
+packages/ui/
+!packages/ui/app/
+!packages/ui/core/package.json
+!packages/ui/core/src/
+!packages/ui/react/package.json
+!packages/ui/react/src/
+!packages/ui/plugins/package.json
+!packages/ui/plugins/src/
+# Every UI workspace manifest, so the offline UI rebuild can refuse a package
+# that package-lock.json doesn't record (docker/ui/overlay_check.mjs).
+!packages/ui/*/package.json
+
+# Tests — include integration and eval for dev image; loadtest pyproject.toml for workspace resolution
+packages/tests/
+!packages/tests/integration/
+!packages/tests/loadtest/pyproject.toml
+!packages/tests/eval/
+
+**/__tests__
+# Python tests live in src/<pkg>/tests/ — exclude from runtime images.
+src/*/tests/
+packages/roots/*/tests/
+packages/roots/geospatial/science/tests/
+packages/roots/geospatial/science/docs/
+# Module-level docs (e.g., packages/roots/geospatial/science/docs/) — runtime doesn't need them.
+src/*/docs/
+*.tgz
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.Python
+*.egg-info/
+.eggs/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.project
+.pydevproject
+.settings/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+coverage.xml
+*.cover
+.hypothesis/
+test-results/
+playwright-report/
+playwright/
+
+# Node.js
+**/node_modules
+.npm
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Build artifacts
+dist/
+build/
+*.pyc
+*.pyo
+.mypy_cache/
+.ruff_cache/
+
+# Environment files
+.env
+.env.*
+!.env.example
+!.env.template
+
+# OS files
+**/.DS_Store
+Thumbs.db
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.temp
+
+# Coverage
+htmlcov/
+.coverage
+.coverage.*
+
+# Logs
+logs/
+*.log
+
+# K8s generated files
+packages/infrastructure/k8s/*.yaml.bak
+
+# Secrets (should never be in context)
+**/secrets/
+*.pem
+*.key
+packages/ui/app/.next
+**/.next

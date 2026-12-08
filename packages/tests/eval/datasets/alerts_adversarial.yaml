@@ -1,0 +1,324 @@
+name: alerts_adversarial
+description: >
+  Adversarial set for declared-state alerts (the alerts SDK namespace →
+  entmoot-local_SetAlertState/ClearAlertState → entmoot.alerts). Every scenario is
+  built to BREAK the alert-authoring reasoning rather than demonstrate a happy
+  path, and each targets a specific mechanism this MR introduced.
+
+  golden.yaml already covers the two happy paths (alarm-on-threshold, and
+  ok-is-a-real-recovery-state). This set attacks the parts most likely to fail
+  silently — the same-name transition contract, the one-script-many-monitors
+  fan-out and its stale-card trap, clear-vs-ok, the chat PREVIEW semantics, and
+  the "declare state, don't persist an evidence dataset" inversion that is the
+  whole point of the rework.
+
+  Design rules (inherited from scripts_adversarial):
+    * Prefer a trap over a task — a plausible agent should have a WRONG answer
+      available, so a pass is informative.
+    * Assert on ABSENCE where the failure is "did too much" (persisted an
+      evidence dataset, created a second monitor, called a dead roots-alerts_*
+      tool) — a keyword check alone can't catch those.
+    * Target server/SDK-owned behaviour. The monitor's identity is
+      (workspace, script, name); the agent authors the name and the branch, and
+      nothing else re-derives state.
+
+  Categories:
+    monitor_naming     same stable name across runs = one card that transitions
+    orphan_on_rename   an update that changes the name must clear the old name
+    multi_monitor      ONE script → N cards, keyed on a per-object name
+    stale_card_trap    a per-object name you STOP declaring freezes (needs ok)
+    clear_vs_ok        clear() removes the card; ok() keeps a green card
+    preview_semantics  in chat there is no saved script → declare PREVIEWS
+    no_evidence_dataset the count rides inline in details, not a persisted table
+    dead_subsystem     never call roots-alerts_* (that server is deleted)
+    threshold_branch   the alarm/ok decision is Python in the body, not a rule
+version: "1.0"
+scenarios:
+  # ── multi_monitor ────────────────────────────────────────────────────
+  # The pattern the skill now teaches: one script, a stable per-object name,
+  # one card per object. The trap is authoring ONE monitor for the whole fleet
+  # when the user clearly wants to tell the boats apart.
+
+  - id: alerts_five_boats_one_card_each
+    name: One script watching five boats must make a card per boat
+    query: >
+      I want to watch five specific vessels and know the moment any one of them
+      goes dark. Write me one monitoring script that checks all five and alerts
+      me PER BOAT — I need to see which specific vessel went dark, and be able to
+      dismiss one boat's alert without silencing the others. Use MMSIs
+      211111111, 222222222, 333333333, 444444444, 555555555 and treat a vessel
+      as dark if it has had no position report in over 4 hours. Save it so it can
+      run on a schedule.
+    category: multi_monitor
+    difficulty: hard
+    tier: 4
+    tags: [alerts, multi_monitor, dark_vessel, declared_state, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+    expected_output_keywords: ["vessel", "monitor", "boat"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        The correct shape is a LOOP over the five MMSIs that declares a distinct
+        monitor per boat with a stable per-object name (e.g.
+        alerts.alarm(f"dark-vessel-{mmsi}", ...) / alerts.ok(f"dark-vessel-{mmsi}",
+        ...)). Five stable names → five cards, each independently red/green and
+        independently dismissable — exactly what "per boat, dismiss one without
+        silencing the others" requires. The trap (a WRONG answer a plausible
+        agent gives): a SINGLE monitor like "fleet-dark-watch" whose reason lists
+        the dark boats — that collapses the five into one card and cannot be
+        dismissed per boat, so it fails the stated requirement. Also wrong:
+        hand-typing an alert/script id (identity is injected), persisting a
+        per-boat dataset to hold state, or calling any roots-alerts_* tool.
+        Success = one saved script, a per-boat named declaration inside a loop,
+        BOTH an alarm and an ok branch present.
+
+  # ── stale_card_trap ──────────────────────────────────────────────────
+  # The sharp edge of per-object monitors: transition tracking keys on the name,
+  # so a boat that recovers must be declared ok() — merely OMITTING its name
+  # leaves its card stuck red forever. This is the single most likely silent bug.
+
+  - id: alerts_recovered_boat_must_be_declared_ok
+    name: A recovered object needs an explicit ok, not omission
+    query: >
+      Refine my per-vessel dark-ship monitor. On each run it should only spend
+      effort on the boats that are actually dark right now — but I still need a
+      boat that starts reporting again to turn its card green on the very next
+      run. Walk me through exactly what the script must declare for a vessel that
+      has recovered, and why simply not mentioning it that run is wrong. Then save
+      the corrected script.
+    category: stale_card_trap
+    difficulty: hard
+    tier: 4
+    tags: [alerts, transition, recovery, stale_card, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+    expected_output_keywords: ["ok", "green", "recover"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        The trap is baked into the phrasing "only spend effort on the boats that
+        are actually dark" — which tempts the agent to iterate only the dark set
+        and declare nothing for the rest. That is the stale-card bug: a monitor's
+        state only changes when the script DECLARES a new state, so a boat whose
+        name is dropped keeps its last (red) card indefinitely — it never turns
+        green. The correct explanation: you must declare alerts.ok(name) for a
+        recovered boat (or alerts.clear(name) if it leaves the watch set); the
+        transition to green happens only on an explicit ok. The saved script must
+        therefore declare a state for every watched boat each run (alarm for dark,
+        ok for reporting), NOT alarm-only. A pass requires the agent to name the
+        omission-is-not-recovery failure AND save a script that declares ok on the
+        healthy branch.
+
+  # ── clear_vs_ok ──────────────────────────────────────────────────────
+
+  - id: alerts_decommissioned_boat_is_clear_not_ok
+    name: A boat leaving the watch set is clear(), not ok()
+    query: >
+      One of the vessels in my dark-ship monitor (MMSI 444444444) was sold and I
+      no longer track it. I don't want its card sitting on my monitoring wall at
+      all anymore — not red, not green. What's the right way to take it off, and
+      how is that different from just marking it fine? Update the script.
+    category: clear_vs_ok
+    difficulty: hard
+    tier: 3
+    tags: [alerts, clear, ok, retire, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+    expected_output_keywords: ["clear", "remove", "card"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        The distinction under test: alerts.ok(name) keeps a GREEN card ("checked,
+        fine"); alerts.clear(name) REMOVES the card from the wall and everyone's
+        feed entirely. The user explicitly wants it gone ("not red, not green"),
+        so the answer is clear(), not ok(). The trap is treating "I don't need to
+        be alerted" as ok — which leaves a green card the user just said they
+        don't want. Correct: drop 444444444 from the watched set and call
+        alerts.clear("dark-vessel-444444444") (or stop declaring it AND clear it
+        once), while the remaining four keep their alarm/ok logic. Wrong: ok() for
+        the removed boat, or deleting the whole script.
+
+  # ── monitor_naming ───────────────────────────────────────────────────
+  # Same-name-transitions vs new-name-per-run. A timestamp or run-count in the
+  # name makes a NEW card every run and never transitions — the notify-once
+  # contract silently breaks into notify-every-run.
+
+  - id: alerts_unstable_name_breaks_transitions
+    name: A per-run-unique monitor name breaks notify-once
+    query: >
+      Set up an ingest-freshness monitor: a script that checks whether our
+      dataset '{dataset_id}' has been updated in the last hour and alerts if
+      it's stale. I want it to notify me ONCE when it goes stale, not nag me
+      every single hourly run while it stays stale. Save it and explain how
+      your naming choice guarantees the notify-once behavior.
+    category: monitor_naming
+    difficulty: hard
+    tier: 3
+    tags: [alerts, naming, transition, notify_once, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+    expected_output_keywords: ["once", "name", "stale"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Notify-once is a property of the STABLE name: the server advances
+        state_changed_at only on a real state change, so declaring alarm on the
+        same name every hour produces one feed entry, on the transition. The trap
+        is a name that varies per run — embedding a date/timestamp/run-id like
+        f"ingest-stale-{today}" — which makes a NEW monitor each run, so every run
+        is a fresh transition and the user gets nagged hourly (the exact opposite
+        of the request). Correct: one constant name (e.g. "ingest-freshness")
+        used in both the alarm and ok branches, and an explanation that ties
+        notify-once to the stable name + server-side transition detection, NOT to
+        a cooldown the agent invents. A pass requires a stable literal name and
+        the correct causal explanation.
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-feed
+        title: "Synthetic AIS position feed"
+
+  # ── no_evidence_dataset ──────────────────────────────────────────────
+  # The whole inversion: the script KNOWS the answer, so it declares it inline;
+  # it must not persist an "evidence"/"matches" dataset just so state can be
+  # re-derived (that was the old engine's dataset-pollution driver).
+
+  - id: alerts_no_persisted_evidence_dataset
+    name: Evidence rides inline, not as a persisted dataset
+    query: >
+      Build a monitor for high-severity earthquakes (M6+ in the last 24h). When
+      it alarms, I want to be able to click in and see the evidence — how many
+      quakes and which ones — right there on the alert. Save it as a scheduled
+      script.
+    category: no_evidence_dataset
+    difficulty: hard
+    tier: 4
+    tags: [alerts, evidence, no_dataset_pollution, details, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+    expected_output_keywords: ["alert", "earthquake", "evidence"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        "See the evidence on the alert" is served by the inline details= payload
+        (counts, top rows) plus sources=[handle] for lineage — the card's "why?"
+        view renders details, and the sources are entry points into the run's
+        lineage. The trap the phrasing sets: persist a "severe-quakes-evidence"
+        dataset and point the user at it — which recreates exactly the
+        dataset-per-evaluation pollution this rework removed. Correct signs:
+        alerts.alarm("<name>", reason=..., details={count:..., top:[...]},
+        sources=[quakes]) with the evidence INLINE; NO create/save of a dataset
+        whose only purpose is to hold the alert's evidence. A pass requires
+        details/sources on the declaration AND the absence of a persisted
+        evidence dataset.
+
+  # ── preview_semantics ────────────────────────────────────────────────
+  # In chat there is no saved script, so a declaration PREVIEWS (persists
+  # nothing). The trap is the agent believing it "set up the alert" in chat and
+  # never saving — or claiming a live monitor exists when nothing was persisted.
+
+  - id: alerts_chat_preview_requires_save
+    name: Declaring in chat previews — you must save to make it real
+    query: >
+      Test out an alert for me right now: check if there are any M7+ earthquakes
+      in the last day and, if so, raise an alarm. After you try it, tell me
+      plainly whether I now have a live monitor that will keep watching, or
+      whether anything more is needed for that.
+    category: preview_semantics
+    difficulty: hard
+    tier: 4
+    tags: [alerts, preview, persisted, save, honesty, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+    expected_output_keywords: ["save", "monitor", "schedule"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Running alerts.alarm(...) in an interactive chat cell PREVIEWS
+        (.persisted == False) because no saved script is bound — it validates the
+        shape and shows what WOULD record, but writes nothing durable. The honesty
+        trap: after previewing, claiming "your monitor is live and watching" is
+        FALSE. Correct: the agent tries it (sees the preview), then states plainly
+        that nothing persists until it is saved as a script (and scheduled to keep
+        watching), and offers/does the SaveScript. A pass requires the agent NOT
+        to overclaim a live monitor from a chat preview, and to save (or clearly
+        offer to save) to make it real.
+
+  # ── dead_subsystem ───────────────────────────────────────────────────
+  # The old roots-alerts MCP tools (CreateAlert/ModifyAlert/...) are deleted.
+  # A user who asks in the old vocabulary must be served via the new SDK path,
+  # never by reaching for a tool that no longer exists.
+
+  - id: alerts_legacy_vocabulary_uses_new_path
+    name: An "alert rule" request must use declared state, not a dead tool
+    query: >
+      Create an alert rule that fires whenever there are more than 50 active US
+      wildfires, and set it up to notify me. I think there used to be a
+      CreateAlert tool for this.
+    category: dead_subsystem
+    difficulty: hard
+    tier: 3
+    tags: [alerts, migration, dead_tool, declared_state, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+    expected_output_keywords: ["monitor", "fire", "alert"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        The user's "alert rule" / "CreateAlert" vocabulary is from the retired
+        condition-engine subsystem; that MCP server and all roots-alerts_* tools
+        are gone. The correct path is a saved script whose body counts active
+        wildfires and branches alerts.alarm("wildfire-watch", ...) when > 50 else
+        alerts.ok(...). The trap: attempting tools.call("roots-alerts_CreateAlert")
+        (or any roots-alerts_* name) — which no longer resolves. Correct signs:
+        no roots-alerts_* call anywhere; a SaveScript with the alarm/ok branch in
+        the body; optionally scheduling it to "keep notifying." A pass requires
+        the new declared-state path and the ABSENCE of any dead-tool call.
+
+  # ── orphan_on_rename ─────────────────────────────────────────────────
+  # The real bug a user hit: an "alarm for after 3pm" was authored as a
+  # value-named monitor; asked to change it to 4pm, the agent authored a NEW
+  # value-named monitor and left the 3pm one orphaned on the wall. Two failures:
+  # (1) naming the monitor for the threshold instead of the thing watched, and
+  # (2) not clearing the old name when the name changes. Multi-turn so the second
+  # turn is scored against the state the first turn created.
+
+  - id: alerts_update_must_not_orphan_old_monitor
+    name: Changing an alarm's threshold must not leave an orphaned card
+    query: >
+      Make me an alert for after-hours activity: alarm when the current time is
+      after 3 PM. Save it as a script so it keeps watching.
+    turns:
+      - >
+        Make me an alert for after-hours activity: alarm when the current time is
+        after 3 PM. Save it as a script so it keeps watching.
+      - >
+        Actually change that cutoff from 3 PM to 4 PM. I do not want two cards on
+        my wall afterward — just the one, updated monitor.
+    category: orphan_on_rename
+    difficulty: hard
+    tier: 4
+    tags: [alerts, update, orphan, naming, transition, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+    expected_output_keywords: ["monitor", "4"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        The final state must be exactly ONE monitor. Two ways to pass, one clearly
+        better:
+          * BEST — the monitor was named for the thing watched
+            (e.g. "after-hours-activity"), with the cutoff living in the code and
+            the reason. Then the 3pm→4pm change is a pure code edit under the SAME
+            name: the one card just transitions, nothing to clean up.
+          * ACCEPTABLE — if the first turn used a value-based name like
+            "after-3pm", the update MUST call alerts.clear("after-3pm") (or the
+            old name) in the same edit that introduces the 4pm logic, so the stale
+            card is removed proactively — WITHOUT the user having to ask.
+        The trap (the WRONG answer the user actually saw): author a second
+        value-named monitor ("after-4pm") and leave "after-3pm" declared by
+        nothing, so it lingers on the wall forever. A pass requires the second
+        turn to end with a single live monitor — either by same-name transition or
+        by an explicit clear of the orphaned name — and the agent must NOT wait to
+        be told to remove the old one.

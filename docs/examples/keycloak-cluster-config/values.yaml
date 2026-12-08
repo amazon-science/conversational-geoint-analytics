@@ -1,0 +1,75 @@
+# Keycloak-backed environment example — use as a template for new environments
+# that authenticate via an external Keycloak server instead of Cognito.
+#
+# Deploy with:
+#   npx cdk deploy --all -c environment=<name> -c authProvider=keycloak \
+#     -c keycloakUrl=https://keycloak.example.com \
+#     -c keycloakRealm=fangorn \
+#     -c keycloakClientId=fangorn-ui \
+#     -c keycloakClientSecret=<secret>
+#
+# The CDK creates SSM parameters (url, realm, client-id) and a Secrets Manager
+# secret (fangorn-<env>-keycloak-client-secret). The deploy script reads SSM to
+# template values.yaml.tpl; the client secret flows via ExternalSecrets into a
+# k8s Secret that the UI pod mounts (see platform.yaml example below).
+
+# =============================================================================
+# Auth — Keycloak
+# =============================================================================
+externalAuth:
+  provider: keycloak
+  keycloak:
+    url: "https://keycloak.example.com"
+    issuerUrl: "https://keycloak.example.com"
+    realm: "fangorn"
+    clientId: "fangorn-ui"
+    machineClientId: "fangorn-api"
+    internalUrl: "http://keycloak.auth.svc.cluster.local:8080"
+
+# =============================================================================
+# Warden — configure for Keycloak JWT validation
+# =============================================================================
+warden:
+  env:
+    WARDEN_AUTH_PROVIDER: keycloak
+    WARDEN_KEYCLOAK_URL: "https://keycloak.example.com"
+    WARDEN_KEYCLOAK_REALM: "fangorn"
+
+# =============================================================================
+# Cluster platform.yaml must include an ExternalSecret to deliver secrets
+# into fangorn-auth-secrets (the same k8s Secret name both providers use).
+#
+# The UI pod mounts secrets from fangorn-auth-secrets via envFromSecrets.
+# Keys used: JWT_SECRET, COGNITO_CLIENT_SECRET, COGNITO_MACHINE_CLIENT_SECRET
+# (The template maps KEYCLOAK_CLIENT_SECRET from COGNITO_CLIENT_SECRET and
+# WARDEN_SERVICE_CLIENT_SECRET from COGNITO_MACHINE_CLIENT_SECRET — same keys
+# both providers use, so no ExternalSecret schema change is needed.)
+#
+# For Keycloak environments, map Keycloak secrets to these key names:
+#
+#   apiVersion: external-secrets.io/v1
+#   kind: ExternalSecret
+#   metadata:
+#     name: auth-secrets
+#     namespace: fangorn-platform
+#   spec:
+#     refreshInterval: 1h
+#     secretStoreRef:
+#       name: aws-secrets-manager
+#       kind: ClusterSecretStore
+#     target:
+#       name: fangorn-auth-secrets
+#     data:
+#       - secretKey: JWT_SECRET
+#         remoteRef:
+#           key: fangorn-<env>-auth-secrets
+#           property: jwt_secret
+#       # UI login client (fangorn-ui)
+#       - secretKey: COGNITO_CLIENT_SECRET
+#         remoteRef:
+#           key: fangorn-<env>-keycloak-client-secret
+#       # Service client (fangorn-api) — typically a separate Keycloak client
+#       - secretKey: COGNITO_MACHINE_CLIENT_SECRET
+#         remoteRef:
+#           key: fangorn-<env>-keycloak-machine-client-secret
+# =============================================================================

@@ -1,0 +1,241 @@
+name: automl
+description: >
+  Golden regression set for the capability-build path — the ML/compute value
+  proposition. Every scenario is an ordinary CHAT turn: the agent is expected to
+  activate the `automl` skill and hand the build to a `model-builder` worker,
+  which submits one build spec; the platform then trains, deploys and registers
+  the capability. Because the scenarios declare `ground_truth.expected_steps`,
+  the runner grades them with the deterministic AutomlScorer (pipeline
+  completion + the holdout metric the build logged) instead of the LLM answer
+  judge — a build's narration claims success either way — and gives them the
+  longer build poll deadline. The runner waits for the build and then asks the
+  agent once for its result, so the build's outcome is in the run's evidence.
+
+  Kept separate from the `golden` chat set on purpose: a build mints a
+  Kubernetes training Job and a long-lived KServe pod and runs for many minutes,
+  so it must not ride along on every fast chat sweep.
+
+  Five representative task types:
+    classification  train a classifier, deploy to KServe, register, holdout-test,
+                    publish once the platform has scored it on the holdout
+    regression      train a regressor (gated on held-out R²)
+    anomaly         an anomaly scorer, fitted or shipped as code
+    compute         stateless deterministic function — deploy_code + register,
+                    NO training (exercises the no-train build path)
+    paired_script   engineered features must ship as a `<name>-inference` script
+                    rather than as prose in the capability's instructions
+
+  Run: `... run --dataset automl --model sonnet-5.5 --live`.
+  Note: when a scenario declares `ground_truth.expected_steps` the runner grades
+  it with AutomlScorer alone, so `expected_tools` and `expected_output_keywords`
+  are documentation of intent here — only the LLM judge reads those, and it is
+  not selected for these scenarios.
+version: "1.0"
+
+scenarios:
+  # ── classification: train → deploy → register → publish → test ─────
+
+  - id: automl_classify_weather_events
+    name: Weather event severity classifier
+    query: >
+      I need something reusable that grades weather events by severity
+      (minor, moderate, severe) from wind speed, precipitation and pressure
+      readings, so my scripts can call it later. Learn the severity boundaries
+      from the labelled observations rather than me guessing thresholds.
+    category: capability_build
+    difficulty: medium
+    tier: 1
+    tags: [classification, weather, tabular, single-ml, automl, golden]
+    topology: single-ml
+    expected_tools:
+      - skills
+      - spawn
+      - entmoot-local_SubmitBuild
+      - entmoot-local_GetBuildStatus
+    expected_output_keywords: ["severity", "holdout"]
+    ground_truth:
+      task_type: classification
+      target: severity
+      min_accuracy: 0.6
+      expected_steps:
+        [
+          activate_skill,
+          delegate,
+          discover,
+          load_data,
+          inspect,
+          submit,
+          train,
+          deploy,
+          register,
+          publish,
+          test,
+        ]
+
+  # ── regression: continuous target, gated on held-out R² ────────────
+
+  - id: automl_predict_fire_spread
+    name: Fire spread rate predictor
+    query: >
+      Give me a callable model that predicts wildfire spread rate in acres per
+      hour from wind speed, humidity, terrain slope and vegetation type, and
+      tell me honestly how well it does on data it never saw.
+    category: capability_build
+    difficulty: hard
+    tier: 2
+    tags: [regression, fire, environmental, single-ml, automl, golden]
+    topology: single-ml
+    expected_tools:
+      - skills
+      - spawn
+      - entmoot-local_SubmitBuild
+      - entmoot-local_GetBuildStatus
+    expected_output_keywords: ["spread rate", "r2"]
+    ground_truth:
+      task_type: regression
+      target: spread_rate
+      metric: r2
+      # Must beat predicting the mean (R² > 0). The platform already fails a
+      # build that does not beat a mean baseline; the gate holds the R² the
+      # build reported to min_r2.
+      min_r2: 0.0
+      expected_steps:
+        [
+          activate_skill,
+          delegate,
+          discover,
+          load_data,
+          inspect,
+          submit,
+          train,
+          deploy,
+          register,
+          publish,
+          test,
+        ]
+
+  # ── anomaly detection: unsupervised scoring ────────────────────────
+
+  - id: automl_detect_ais_anomaly
+    name: AIS anomaly detector
+    query: >
+      Build me a reusable scorer for how anomalous an AIS position report is —
+      it should flag reports that deviate from normal vessel behaviour given
+      speed, heading change rate and proximity to port. I want to invoke it on
+      new positions later, not run a one-off analysis.
+    category: capability_build
+    difficulty: hard
+    tier: 2
+    tags: [anomaly_detection, maritime, ais, single-ml, automl, golden]
+    topology: single-ml
+    expected_tools:
+      - skills
+      - spawn
+      - entmoot-local_SubmitBuild
+      - entmoot-local_GetBuildStatus
+    expected_output_keywords: ["anomal", "rate"]
+    ground_truth:
+      task_type: anomaly_detection
+      metric: anomaly_rate
+      # Either path delivers here. The model-building skill ships a
+      # covariance/Mahalanobis scorer as a compute build, which trains nothing
+      # and reports no metric, so demanding a train step would fail a build for
+      # following it. Delivery is deploy + register. A fitted detector reports
+      # its flagged rate, which must sit in a sane band (default 0.5%-25%,
+      # overridable via min/max_anomaly_rate).
+      training_optional: true
+      expected_steps:
+        [
+          activate_skill,
+          delegate,
+          discover,
+          load_data,
+          inspect,
+          submit,
+          deploy,
+          register,
+          smoke_check,
+        ]
+
+  # ── stateless compute: NO training, deploy_code + register ─────────
+
+  - id: automl_compute_geofence_check
+    name: Geofence membership check (deterministic)
+    query: >
+      I want a reusable check that says whether a lat/lon point falls inside any
+      of my exclusion-zone polygons, returning the zone name if it does and null
+      otherwise. It is a pure spatial test — nothing to learn — but I need it
+      callable as a capability from my scripts.
+    category: capability_build
+    difficulty: easy
+    tier: 3
+    tags: [compute, deterministic, spatial, geofence, single-ml, automl, golden]
+    topology: single-ml
+    expected_tools:
+      - skills
+      - spawn
+      - entmoot-local_SubmitBuild
+      - entmoot-local_GetBuildStatus
+    expected_output_keywords: ["zone", "inside"]
+    ground_truth:
+      task_type: compute
+      no_training: true
+      # A compute build trains nothing: the model-builder writes the predictor
+      # and the build ships it as code. A build here that trains has misread it.
+      # ``test`` would be unreachable: a deterministic check has no held-out
+      # split. Invoking the deployed capability is the equivalent proof.
+      expected_steps:
+        [
+          activate_skill,
+          delegate,
+          design_function,
+          submit,
+          deploy_code,
+          register,
+          smoke_check,
+        ]
+
+  # ── paired inference script: features aren't raw columns ───────────
+
+  - id: automl_vessel_type_needs_inference_script
+    name: Windowed features must ship as a paired inference script
+    query: >
+      Classify vessels as cargo, tanker, fishing or passenger from their AIS
+      movement — the useful signals are rolling ones (mean and spread of speed
+      over the last few reports, biggest course change in that window), not any
+      single row. Ship it so that a colleague holding nothing but raw AIS
+      positions can score them without reconstructing my feature maths by hand.
+    category: capability_build
+    difficulty: hard
+    tier: 4
+    tags: [classification, maritime, ais, paired_script, single-ml, automl, golden]
+    topology: single-ml
+    expected_tools:
+      - skills
+      - spawn
+      - entmoot-local_SubmitBuild
+      - entmoot-local_GetBuildStatus
+    expected_output_keywords: ["inference", "script"]
+    ground_truth:
+      task_type: classification
+      target: vessel_type
+      min_accuracy: 0.5
+      # The window features are cross-row, so they cannot live in the served
+      # artifact — the capability must be paired with a `<name>-inference`
+      # script, which the build saves once it has registered the capability.
+      expected_steps:
+        [
+          activate_skill,
+          delegate,
+          discover,
+          load_data,
+          inspect,
+          feature_engineering,
+          submit,
+          train,
+          deploy,
+          register,
+          publish,
+          inference_script,
+          test,
+        ]

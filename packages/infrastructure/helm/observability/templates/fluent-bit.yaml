@@ -1,0 +1,250 @@
+{{/*
+Log shipping: Fluent Bit, reconciled by the Fluent Operator (install-operators.sh,
+both modes) from the `fluentbit.fluent.io/v1alpha2` CRs below. The operator
+renders the ClusterFluentBitConfig and the Cluster* plugins it selects into the
+Secret the FluentBit CR names, and runs the FluentBit CR as a DaemonSet that
+hot-reloads that Secret.
+
+One pipeline, two tracks:
+  - tail /var/log/containers/fangorn-*.log (pods whose name starts fangorn-),
+    parse the runtime's line format, add Kubernetes metadata (labels, not
+    annotations; a JSON log line is merged into the record);
+  - aws: out to CloudWatch Logs, /fangorn/<env>/platform;
+  - local: out over OTLP/HTTP to the otel-collector, whose logs pipeline prints
+    them (debug exporter) — the same pipeline shape as AWS, observable locally.
+
+The operator names the DaemonSet and the ServiceAccount it runs under after the
+FluentBit CR, takes controller ownership of that ServiceAccount, and the CRD has
+no field to name another one: deleting the CR (helm uninstall, make clean,
+fluentBit.enabled=false) garbage-collects it. So the CR is fangorn-fluent-bit,
+never serviceAccount.name: the shared fangorn-observability ServiceAccount
+(apply-cluster-config's, which the ADOT collector and the canary run under)
+stays nobody's to delete. On AWS the EKS stack gives fangorn-fluent-bit its own
+Pod Identity association to the observability role (CloudWatch Logs).
+
+Buffers are in memory (no storage.path, no position DB, no PVC): a restarted
+pod re-reads from the tail of each file.
+*/}}
+{{- if or .Values.fluentBit.enabled (eq .Values.track "aws") }}
+{{- if not (.Capabilities.APIVersions.Has "fluentbit.fluent.io/v1alpha2") }}
+{{- fail "Fluent Bit is a fluentbit.fluent.io/v1alpha2 FluentBit, and this cluster does not serve that API: install the Fluent Operator first (install-operators.sh). helm template needs --api-versions fluentbit.fluent.io/v1alpha2." }}
+{{- end }}
+{{- $runtime := .Values.fluentBit.containerRuntime }}
+{{- if not (has $runtime (list "containerd" "docker")) }}
+{{- fail (printf "fluentBit.containerRuntime must be containerd or docker, not %q" $runtime) }}
+{{- end }}
+{{- $selector := dict "fangorn.io/component" "fluent-bit" }}
+{{- $name := "fangorn-fluent-bit" }}
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: FluentBit
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fluent-bit
+spec:
+  image: {{ include "observability.thirdPartyImage" (dict "root" . "registry" (.Values.fluentBit.image.registry | default "") "image" .Values.fluentBit.image.repository "tag" (required "fluentBit.image.tag is required (a copy of FLUENT_OPERATOR_FLUENT_BIT_IMAGE_VERSION in operator-versions.env)" .Values.fluentBit.image.tag)) }}
+  imagePullPolicy: {{ .Values.fluentBit.image.pullPolicy }}
+  fluentBitConfigName: fangorn-fluent-bit
+  {{- /* Pod settings (global.*), on the CR's own fields (envVars, volumes, volumesMounts). */}}
+  {{- with .Values.global.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with include "observability.extraEnv" . }}
+  envVars:
+    {{- . | nindent 4 }}
+  {{- end }}
+  {{- if not .Values.fluentBit.inotify }}
+  # fluent-bit-watcher polls the config Secret instead of opening an inotify
+  # instance (see fluentBit.inotify).
+  args:
+    - --poll
+  {{- end }}
+  # Nothing scrapes Fluent Bit: no Service.
+  disableService: true
+  # Only /var/log, read-only: every /var/log/containers link resolves under
+  # /var/log/pods on containerd. A docker runtime keeps the files the links end
+  # at in its own root, mounted too.
+  disableLogVolumes: true
+  volumes:
+    - name: varlog
+      hostPath:
+        path: /var/log
+    {{- if eq $runtime "docker" }}
+    - name: docker-containers
+      hostPath:
+        path: {{ required "fluentBit.containerLogRealPath is required with containerRuntime docker: the directory the /var/log/pods links point into (<DockerRootDir>/containers)" .Values.fluentBit.containerLogRealPath }}
+    {{- end }}
+    {{- with include "observability.extraVolumes" . }}{{ . | nindent 4 }}{{- end }}
+  volumesMounts:
+    - name: varlog
+      mountPath: /var/log
+      readOnly: true
+    {{- if eq $runtime "docker" }}
+    - name: docker-containers
+      mountPath: {{ .Values.fluentBit.containerLogRealPath }}
+      readOnly: true
+    {{- end }}
+    {{- with include "observability.extraVolumeMounts" . }}{{ . | nindent 4 }}{{- end }}
+  tolerations:
+    - operator: Exists
+  # A per-node DaemonSet must preempt to fit on a node that is already full;
+  # at the default priority it ties with every app pod and stays Pending,
+  # which times out the deploy's rollout wait.
+  priorityClassName: system-node-critical
+  resources:
+    {{- toYaml .Values.fluentBit.resources | nindent 4 }}
+  livenessProbe:
+    httpGet:
+      path: /api/v1/health
+      port: 2020
+    initialDelaySeconds: 60
+    periodSeconds: 30
+    failureThreshold: 5
+  readinessProbe:
+    httpGet:
+      path: /api/v1/health
+      port: 2020
+    initialDelaySeconds: 15
+    periodSeconds: 10
+    failureThreshold: 6
+---
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterFluentBitConfig
+metadata:
+  name: fangorn-fluent-bit
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fluent-bit
+spec:
+  # Where the operator writes the rendered config Secret: the FluentBit CR's
+  # namespace (it defaults to the operator's own, where the DaemonSet cannot
+  # mount it).
+  namespace: {{ .Release.Namespace }}
+  service:
+    flushSeconds: 5
+    logLevel: info
+    daemon: false
+    # Only the parsers below (the operator writes them to this file), in place
+    # of the image's.
+    parsersFile: /fluent-bit/config/parsers.conf
+    httpServer: true
+    httpListen: 0.0.0.0
+    httpPort: 2020
+    healthCheck: true
+  inputSelector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  filterSelector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  parserSelector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  outputSelector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+---
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterInput
+metadata:
+  name: fangorn-containers
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  tail:
+    tag: kube.*
+    path: /var/log/containers/fangorn-*.log
+    # Not this DaemonSet's own pods: named after the CR, they match fangorn-*
+    # too, and shipping Fluent Bit's log about shipping would feed itself.
+    excludePath: /var/log/containers/{{ $name }}-*_{{ .Release.Namespace }}_fluent-bit-*.log
+    parser: {{ ternary "fangorn-cri" "fangorn-docker" (eq $runtime "containerd") }}
+    memBufLimit: 5MB
+    skipLongLines: true
+    refreshIntervalSeconds: 10
+    storageType: memory
+    {{- if not .Values.fluentBit.inotify }}
+    disableInotifyWatcher: true
+    {{- end }}
+---
+{{- if eq $runtime "containerd" }}
+# containerd writes CRI lines: <time> <stream> <P|F> <log>.
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterParser
+metadata:
+  name: fangorn-cri
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  regex:
+    regex: '^(?<time>[^ ]+) (?<stream>stdout|stderr) (?<logtag>[^ ]*) (?<log>.*)$'
+    timeKey: time
+    timeFormat: '%Y-%m-%dT%H:%M:%S.%L%z'
+{{- else }}
+# A docker runtime writes json-file logs: {"log": ..., "stream": ..., "time": ...}.
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterParser
+metadata:
+  name: fangorn-docker
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  json:
+    timeKey: time
+    timeFormat: '%Y-%m-%dT%H:%M:%S.%L'
+{{- end }}
+---
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterFilter
+metadata:
+  name: fangorn-kubernetes
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  match: kube.*
+  filters:
+    - kubernetes:
+        mergeLog: true
+        k8sLoggingParser: true
+        labels: true
+        annotations: false
+---
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterOutput
+metadata:
+  {{- if eq .Values.track "aws" }}
+  name: fangorn-cloudwatch
+  {{- else }}
+  name: fangorn-otel-collector
+  {{- end }}
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  match: kube.*
+  {{- if eq .Values.track "aws" }}
+  cloudWatch:
+    region: {{ required "aws.region is required on track aws" .Values.aws.region }}
+    logGroupName: /fangorn/{{ required "aws.environment is required on track aws" .Values.aws.environment }}/platform
+    # Fluent Bit expands ${HOSTNAME} (the pod name) when it loads the config.
+    logStreamPrefix: ${HOSTNAME}-
+    autoCreateGroup: true
+    logFormat: json/emf
+  {{- else }}
+  # Fluent Bit logs every accepted OTLP request at info; only problems.
+  logLevel: warning
+  # The `otel` OpenTelemetryCollector's Service (otel-collector.yaml), OTLP/HTTP.
+  opentelemetry:
+    host: otel-collector.{{ .Release.Namespace }}.svc
+    port: 4318
+    logsUri: /v1/logs
+    # The log line is the record's body; the rest of the record (stream and the
+    # kubernetes metadata: pod, namespace, container, labels) its attributes.
+    logsBodyKeyAttributes: true
+  {{- end }}
+{{- end }}

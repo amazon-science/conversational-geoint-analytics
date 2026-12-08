@@ -1,0 +1,387 @@
+# =============================================================================
+# Fangorn deployment configuration
+# =============================================================================
+#
+# This is the ONLY file you need to edit to stand up a new environment.
+#
+#   1. cp -r clusters/template clusters/<your-env>    (or: TARGET=<your-env> make new-env)
+#   2. Edit the REQUIRED block below.
+#   3. TARGET=<your-env> make bootstrap-env
+#
+# Everything else in this directory is already parameterized — role ARNs,
+# ECR registries, and namespaces resolve from your account/region/partition at
+# deploy time. You should not need to touch infrastructure.yaml, platform.yaml,
+# or values.yaml unless you are changing the platform itself.
+#
+# Values not set here are inherited from the `profile` below, and sizing is
+# inherited from the environment tier (dev / integ / prod, derived from the
+# environment name). Write only what is different about YOUR environment.
+#
+# Validate without deploying anything:
+#   cd packages/infrastructure/aws
+#   npx tsx lib/outputs/values-generator.ts --env <your-env> --env-contract
+#
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# REQUIRED — the only fields with no sensible default
+# -----------------------------------------------------------------------------
+
+# Must match this directory's name: clusters/<environment>/
+# Also prefixes every AWS resource (fangorn-<environment>-*).
+# Names containing "prod" get production sizing and RETAIN removal policies.
+environment: CHANGE-ME
+
+# Omit `account` and `region` to discover them from your current AWS
+# credentials (aws sts get-caller-identity) — recommended, since it keeps this
+# file portable across accounts. Set them to pin explicitly.
+# account: "123456789012"
+# region: us-east-1
+
+# -----------------------------------------------------------------------------
+# PROFILE — the starting point everything else layers on top of
+# -----------------------------------------------------------------------------
+#
+#   managed-aws     (default, and currently the ONLY usable profile.)
+#                   Reproduces how Fangorn ships today: this stack creates its
+#                   own VPC + endpoints, Aurora Serverless v2 behind an RDS
+#                   Proxy, managed ElastiCache, Cognito, an ACM-issued
+#                   certificate, cross-region inference.
+#
+#   self-contained  *** NOT YET FULLY USABLE — do not select it wholesale. ***
+#                   The intended portable posture: you supply the VPC and the
+#                   TLS certificate; database and cache run as in-cluster pods;
+#                   self-hosted identity; no public-internet egress;
+#                   single-region inference; no managed data service at all.
+#                   Several of those choices are still being implemented, so
+#                   selecting this profile today fails at resolve time listing
+#                   exactly which ones. It is named here because it is the
+#                   destination, and so the option does not appear out of
+#                   nowhere later.
+#
+# Any individual option below whose implementation has not landed is annotated
+# "(not yet implemented)", and asking for it fails immediately with a
+# plain-language reason — it is never silently ignored. To see exactly what your
+# config would do, run the validator (command at the top of this file) before
+# deploying.
+#
+profile: managed-aws
+
+# -----------------------------------------------------------------------------
+# EDGE (hostname + TLS + DNS + where the load balancer sits)
+# -----------------------------------------------------------------------------
+# ONE block describes everything a caller meets before it reaches a service.
+# `tls` is the only decision that matters; the rest is what that choice needs.
+#
+#   tls: none   no edge TLS. Plain HTTP on the gateway port (3000). The fastest
+#               route to a working cluster, and what the review environments run.
+#   tls: nlb    the load balancer terminates TLS on 443 and forwards plain HTTP
+#               into the cluster. It holds the private key, so the certificate
+#               must be in ACM: either issued here (give `hostedZoneId`) or one
+#               you already have (give `certificateArn`).
+#   tls: envoy  the load balancer passes TLS through and the Envoy proxy
+#               terminates it on 443, presenting a certificate you load into a
+#               Kubernetes secret. No ACM certificate, and the private key never
+#               leaves the cluster. For a network where ACM is unavailable or the
+#               load balancer must not hold key material.
+#
+# Every TLS-terminating shape is on 443, with or without a hostname — `hostname`
+# is optional throughout. Omit the whole block for `tls: none`.
+#
+# `scheme` says which network the load balancer faces, and therefore what stable
+# addresses it gets. Addresses are created ahead of the cluster either way, so
+# they survive a rebuild and can be pre-registered with DNS or a firewall.
+#
+#   scheme: internet-facing  the load balancer goes in network.publicSubnetIds
+#                            and this deploy allocates one Elastic IP per
+#                            subnet. (default)
+#   scheme: internal         the load balancer goes in network.privateSubnetIds
+#                            and is reachable only from inside the network.
+#                            There is no public address to allocate, so state
+#                            the private ones you want it to take: privateIps,
+#                            one per private subnet, each inside that subnet's
+#                            CIDR, in the same order. Omit the list and the load
+#                            balancer picks its own — which works, but the
+#                            addresses change on rebuild and cannot be
+#                            pre-registered.
+#
+# Why those addresses are declared rather than allocated: the load balancer claims
+# exactly these on creation, so you can hand the list to another team for their
+# firewall once and then modify or replace the load balancer without reissuing
+# addresses.
+#
+# That holds only while the addresses stay claimable. NOTHING reserves them, so
+# put the edge in subnets DEDICATED to the load balancer — not shared with pod or
+# node interfaces. In a busy subnet, something else can take one of these while
+# the load balancer is absent, and the recreate then fails with the other team's
+# allowlist already stale. For an imported VPC, preflight checks this before every
+# deploy; a created VPC's subnets don't exist until deploy, so only the
+# count-per-zone rule is checked at synth (the address pins are announced as
+# unverified).
+#
+# `sourceRanges` is the load balancer's IP allowlist — the CIDR blocks allowed to
+# reach it. Omit it (the default) for no restriction; list CIDRs to restrict. It
+# lives HERE, on the edge, not in a Helm values file and not inferred from the
+# partition: neither the network you deploy into nor another environment's file
+# decides who may reach your load balancer. An isolated deployment whose own
+# network boundary is the only gate lists nothing (or 0.0.0.0/0), the same as
+# anyone else.
+#
+# Resolving the config prints the effective shape (command at the top of this
+# file), and `TARGET=<env> make bootstrap-env-check` re-checks it — including that
+# an Envoy secret actually exists and holds a keypair — before anything is created.
+#
+# --- (a) your own domain, DNS in Route 53, certificate issued for you --------
+# edge:
+#   tls: nlb
+#   hostname: fangorn.example.com
+#   hostedZoneId: Z0123456789ABCDEFGHIJ
+#
+# --- (b) your own domain AND your own certificate, DNS managed elsewhere -----
+#     Nothing is issued and no records are written. After deploying, point a
+#     record at the load balancer address the deploy prints.
+# edge:
+#   tls: nlb
+#   hostname: fangorn.example.com
+#   certificateArn: arn:aws:acm:us-east-1:123456789012:certificate/abc-123
+#
+# --- (c) as (b) but with DNS in Route 53 and a pinned TLS policy -------------
+#     e.g. a private-CA certificate where public issuance is unavailable.
+# edge:
+#   tls: nlb
+#   hostname: fangorn.example.com
+#   hostedZoneId: Z0123456789ABCDEFGHIJ
+#   certificateArn: arn:aws:acm:us-east-1:123456789012:certificate/abc-123
+#   tlsPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+#
+# --- (d) terminate at the Envoy proxy, with no hostname at all ---------------
+#     The load balancer never holds the key, and nothing here needs DNS. Create
+#     the secret yourself in the gateway namespace, before deploying the gateway:
+#       kubectl create secret tls fangorn-edge-tls \
+#         --cert=tls.crt --key=tls.key -n fangorn-gateway
+#     Rotation procedure: docs/deployment/edge-tls.md
+# edge:
+#   tls: envoy
+#   tlsSecretName: fangorn-edge-tls
+#
+# --- (e) Envoy termination for a named host ----------------------------------
+# edge:
+#   tls: envoy
+#   hostname: fangorn.example.com
+#   tlsSecretName: fangorn-edge-tls
+#
+# --- (f) restrict who can reach the load balancer ----------------------------
+#     sourceRanges combines with any shape above; shown here on its own.
+# edge:
+#   sourceRanges:
+#     - 203.0.113.0/24
+#     - 198.51.100.7/32
+#
+# --- (g) a private network: internal load balancer on addresses you choose ---
+#     No public subnet, no Elastic IP, no ACM: the load balancer sits in
+#     network.privateSubnetIds on exactly these addresses, and Envoy holds the
+#     key. One address per private subnet, in the same order.
+# edge:
+#   tls: envoy
+#   tlsSecretName: fangorn-edge-tls
+#   scheme: internal
+#   privateIps: [10.0.10.20, 10.0.11.20, 10.0.12.20]
+
+# -----------------------------------------------------------------------------
+# NETWORK
+# -----------------------------------------------------------------------------
+network:
+  # create — this stack creates the VPC, subnets, and NAT gateways.
+  # import — deploy into a VPC you already have; set vpcId + the subnet IDs
+  #          below. Nothing network-level is created.
+  mode: create
+
+  # Only used when mode is import — and then they are REQUIRED, because nothing
+  # derives them: the import performs no lookup, so these ids ARE the placement.
+  #   privateSubnetIds — where the cache, the database, and the cluster nodes go.
+  #                      At least two, in different availability zones (the cache
+  #                      and database subnet groups each need two).
+  #   publicSubnetIds  — where an internet-facing load balancer's Elastic IPs go.
+  #                      Leave empty when the edge is internal (edge.scheme, in
+  #                      the block above) or when there is no edge TLS at all.
+  vpcId: ""
+  privateSubnetIds: []
+  publicSubnetIds: []
+
+  # cidr: for mode create, the CIDR of the VPC this stack builds. For mode
+  # import, set it to your existing VPC's actual CIDR — security-group rules
+  # that allow in-VPC pod traffic (database, cache) are built from it.
+  cidr: 10.0.0.0/16
+  # azCount: only used when mode is create.
+  azCount: 3
+  # natGateways: omit to inherit the tier default (1 for dev/integ, 3 for prod).
+
+  # Create the 11 interface + 2 gateway VPC endpoints. Set false when your VPC
+  # already provides private routing to in-region services, or where you are
+  # not permitted to create endpoints.
+  createVpcEndpoints: true
+
+  # publicApiEndpoint: whether the EKS Kubernetes API is reachable from the
+  # public internet. Omit to derive — PRIVATE when you import a VPC (the
+  # locked-down posture), public otherwise for created-VPC dev convenience.
+  # Set false to force a private control-plane endpoint.
+  # publicApiEndpoint: false
+
+# -----------------------------------------------------------------------------
+# DATABASE
+# -----------------------------------------------------------------------------
+database:
+  # aurora-serverless  — Aurora PostgreSQL Serverless v2 (scales by ACU).
+  # aurora-provisioned — Aurora PostgreSQL on provisioned instances, for
+  #                      environments without the serverless variant. Set the
+  #                      instance class below.
+  # in-cluster         — a PostgreSQL pod with a durable volume, no managed
+  #                      database dependency. (not yet implemented)
+  mode: aurora-serverless
+
+  # The RDS Proxy multiplexes connections. When off, services connect to the
+  # cluster endpoint directly and TLS is enforced at the engine instead (the
+  # proxy previously provided it).
+  proxyEnabled: true
+
+  # iamAuth: omit to inherit the tier default (on for integ and review envs).
+  #
+  # Capacity (Serverless v2 ACU). Omit to inherit the tier default (dev 1-8,
+  # integ 2-8, prod 4-24). This template runs integ-scale connection pools that
+  # need more than the dev floor of 1 ACU (~90 connections), and a scaffolded
+  # environment's name won't match the integ/prod tier heuristic — so pin the
+  # floor at 2 here. Raise it for heavier workloads. instanceClass applies
+  # instead when mode is aurora-provisioned.
+  minCapacity: 2
+  # maxCapacity: 8
+  # instanceClass: db.r6g.large
+
+# -----------------------------------------------------------------------------
+# CACHE
+# -----------------------------------------------------------------------------
+cache:
+  # serverless  — ElastiCache Serverless (Valkey).
+  # node-based  — an ElastiCache replication group on fixed nodes, for
+  #               environments without the serverless variant. Set nodeType +
+  #               nodeCount below.
+  # in-cluster  — a Valkey pod, no managed cache dependency. Only the local
+  #               stack runs one (the fangorn-data chart's ValkeyCluster, on
+  #               the Valkey Operator); nothing runs or wires it on a real
+  #               cluster. (not yet implemented)
+  mode: serverless
+  # Only used when mode is node-based.
+  nodeType: cache.t4g.medium
+  nodeCount: 2
+
+# -----------------------------------------------------------------------------
+# IDENTITY
+# -----------------------------------------------------------------------------
+identity:
+  # cognito  — this stack creates a Cognito user pool (default).
+  # keycloak — point at a Keycloak instance you run. Nothing Cognito is created,
+  #            which is what a region without Cognito needs.
+  provider: cognito
+
+  # IAM roles granted EKS cluster-admin, for human operators. Defaults to
+  # ["Admin"], a common console-admin role name. Add the role the host you deploy FROM
+  # actually assumes: an EC2 instance role is typically
+  # `Admin_EC2`, and a host missing from this list cannot reach the cluster it
+  # just created (kubectl: "the server has asked for the client to provide
+  # credentials"). A bare name resolves in this account; a full ARN is used as-is.
+  # clusterAdminRoles: [Admin, Admin_EC2]
+
+  # Only read when provider is keycloak. `url` is REQUIRED then (a config that
+  # selects keycloak without it is refused at resolve time, before any resource
+  # is created); realm and clientId default to the values shown.
+  #
+  # The client SECRET is deliberately NOT here — the auth stack creates a
+  # Secrets Manager secret for it, so no credential lands in this file. Fill it
+  # in once after the first deploy:
+  #   aws secretsmanager put-secret-value \
+  #     --secret-id fangorn-<env>-keycloak-client-secret \
+  #     --secret-string '<the client secret from Keycloak>'
+  #
+  # keycloak:
+  #   url: https://keycloak.example.com
+  #   realm: fangorn
+  #   clientId: fangorn-ui
+
+# -----------------------------------------------------------------------------
+# AI / INFERENCE
+# -----------------------------------------------------------------------------
+ai:
+  # A `us.`-prefixed id is a CROSS-REGION inference profile and requires that
+  # feature to be available. For a single region, use the unprefixed model id
+  # (e.g. anthropic.claude-sonnet-5-5).
+  modelId: us.anthropic.claude-sonnet-5-5
+
+  # all-regions   — the Bedrock IAM grant covers every region.
+  # single-region — scope the grant to this environment's region only.
+  bedrockRegionScope: all-regions
+
+# -----------------------------------------------------------------------------
+# CONNECTORS
+# -----------------------------------------------------------------------------
+connectors:
+  # The public-data connectors (Esri, NOAA, USGS, STAC, transit) reach external
+  # hosts over the internet.
+  #
+  # Set false for a no-egress environment: every connector tagged `external` in
+  # config/components.yaml is dropped (Deployment and gateway route), and the
+  # platform runs fully on its internal services. To connect your OWN data
+  # source instead, see docs/deployment/bring-your-own-connector.md.
+  externalDataEnabled: true
+
+# -----------------------------------------------------------------------------
+# STORAGE
+# -----------------------------------------------------------------------------
+storage:
+  # Read workspace data on credentials scoped to the caller's workspace (the
+  # workspace-reader role, assumed per workspace) rather than the platform role,
+  # which can read the whole bucket. See docs/deployment/configuration-reference.md
+  # (storage) for what it covers.
+  scopedCredentials: false
+
+# -----------------------------------------------------------------------------
+# TRUST — region CA bundle (for a private-CA / isolated-partition region)
+# -----------------------------------------------------------------------------
+# Omit this block on a normal region: pods use their image's default trust
+# store. Set it where the region's TLS is signed by a private CA that is NOT in
+# the public trust store (e.g. an isolated partition) — otherwise every outbound
+# call (AWS APIs, DB, service-to-service) fails cert verification.
+#
+# Declare the CA in the certs manifest (config/deployments/<spec>-certs.yaml, with
+# the PEM under the git-ignored certs/ dir); the deploy materializes it immutably
+# each run rather than a hand-made, un-owned `kubectl create secret`. See
+# docs/deployment/bring-your-own-connector.md. Name the secret here:
+#
+# When set, the CA is mounted into EVERY platform pod and SSL_CERT_FILE /
+# REQUESTS_CA_BUNDLE / AWS_CA_BUNDLE / NODE_EXTRA_CA_CERTS point at it.
+#
+# trust:
+#   caBundleSecretName: region-ca
+
+# -----------------------------------------------------------------------------
+# DEPLOYMENT — IAM / synthesis constraints for restricted accounts
+# -----------------------------------------------------------------------------
+# Omit this whole block on an ordinary account: the defaults reproduce today's
+# behavior (bootstrap execution roles, no IAM name prefix, no boundary). Set
+# these only where the account requires them.
+#
+# deployment:
+#   # default          — CDK's DefaultStackSynthesizer, which assumes the
+#   #                     bootstrap-provisioned deploy roles (default).
+#   # cli-credentials  — deploy with the caller's own credentials, assuming NO
+#   #                     bootstrap roles. Use where the account is not (or
+#   #                     cannot be) bootstrapped the standard way.
+#   synthesizer: default
+#
+#   # Prefix prepended to every IAM role / policy / instance-profile NAME the
+#   # deploy creates, so account tooling (or an SCP) can identify them. Omit for
+#   # no prefix.
+#   iamNamePrefix: ""
+#
+#   # ARN of a permissions boundary attached to every IAM role. The boundary
+#   # policy is created and governed OUTSIDE this deployment — supply its ARN.
+#   # Omit to attach none.
+#   iamPermissionsBoundaryArn: ""

@@ -1,0 +1,154 @@
+site_name: Fangorn Platform Documentation
+site_description: Intelligence analytics ecosystem for analysis workflows
+site_url: https://amazon-science.github.io/conversational-geoint-analytics/
+
+repo_name: fangorn
+# This repo's URL, from CI (CI_PROJECT_URL); unset locally, the docs show no repo link.
+repo_url: !ENV CI_PROJECT_URL
+
+theme:
+  name: material
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - navigation.indexes
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+  palette:
+    scheme: default
+    primary: green
+    accent: teal
+  icon:
+    repo: fontawesome/brands/gitlab
+
+# Deck and diagram source material, not platform documentation. Kept in the repo,
+# excluded from the site so it doesn't surface to someone reading the docs.
+# Match file types, never the bare `assets/` directory: the theme ships its CSS
+# and JS under assets/ too, and excluding the directory strips them from the
+# build — every page then renders unstyled, with no search or diagrams.
+exclude_docs: |
+  /assets/*.md
+  /assets/*.pptx
+  *.drawio
+
+# Without these, mkdocs logs two whole classes of defect at INFO, so --strict exits
+# 0 while the built site has links that 404 and pages nobody can navigate to.
+validation:
+  links:
+    unrecognized_links: warn      # a relative link leaving docs_dir 404s once published
+  nav:
+    omitted_files: warn
+
+# ADR and PDR bodies are reached from their quarterly index pages, not the sidebar.
+not_in_nav: |
+  adrs/2026/*/*.md
+  pdrs/2026/*/*.md
+
+plugins:
+  - search
+  - mermaid2
+
+markdown_extensions:
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - admonition
+  - pymdownx.details
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true
+
+nav:
+  - Home: index.md
+  - Glossary: glossary.md
+  - User Guide:
+      - Getting Started: user-guide/getting-started.md
+  - Deployment:
+      - deployment/index.md
+      - Install on Your Own Kubernetes (k3s included): deployment/own-cluster.md
+      - Local Development: deployment/local-development.md
+      - Verification & Teardown: deployment/verification-and-teardown.md
+      - Edge TLS & Certificate Rotation: deployment/edge-tls.md
+      - Air-Gapped (pre-bundled containers): deployment/air-gapped.md
+      - Air-Gapped (build from source): deployment/build-from-source.md
+      - Restricted Region: deployment/restricted-region.md
+      - Bring Your Own Connector: deployment/bring-your-own-connector.md
+      - External MCP Servers: deployment/external-mcp-servers.md
+      - Configuration Reference: deployment/configuration-reference.md
+      - Performance Tuning: deployment/performance-tuning.md
+      - NetworkPolicy Enforcement on EKS: deployment/network-policy-enforcement.md
+  - Architecture:
+      - Overview: architecture/c4-model.md
+      - Component Guarantees (for integrators): architecture/c4-guarantees.md
+      - Workspace Data Platform: architecture/workspace-data-platform.md
+      - Deep dives:
+          - architecture/containers/index.md
+          - Infrastructure: architecture/containers/infrastructure.md
+          - Data Services: architecture/containers/services.md
+          - Web UI: architecture/containers/ui.md
+          - Testing: architecture/containers/testing.md
+      - Components:
+          - architecture/components/index.md
+          - Entmoot: architecture/components/entmoot.md
+          - Xylem: architecture/components/xylem.md
+          - Warden: architecture/components/warden.md
+          - Roots: architecture/components/roots.md
+          - Heartwood:
+              - architecture/components/heartwood.md
+              - Workspace Object: architecture/components/workspace-object.md
+          - Web UI: architecture/components/ui.md
+  - Concepts:
+      - concepts/index.md
+      - Workspaces: concepts/workspaces.md
+      - Execution Flow: concepts/execution-flow.md
+      - Tool Discovery: concepts/tool-discovery.md
+      - Connector Ingest: concepts/connector-ingest.md
+      - Skills and Context: concepts/skills-and-context.md
+      - Trust Boundaries: concepts/trust-boundaries.md
+      - Observability: concepts/observability.md
+  - Demos:
+      - Dark Vessel Monitoring: demos/dark-vessel-monitoring.md
+      - Rendezvous Detection: demos/rendezvous-detection.md
+      - Rendezvous Prediction: demos/rendezvous-prediction.md
+      - Coordinated Behavior: demos/coordinated-behavior.md
+      - Location Change Detection: demos/location-change-detection.md
+      - Forecast Anomalous Patterns: demos/forecast-anomalous-patterns.md
+  - Migrations:
+      - Flat Scripts: migrations/aspen-flat-scripts.md
+      - Scripts & Alerts to Entmoot: migrations/scripts-alerts-to-entmoot.md
+  - Decisions:
+      - ADRs:
+          - adrs/index.md
+          - 2026 Q1: adrs/2026/q1/index.md
+          - 2026 Q2: adrs/2026/q2/index.md
+          - 2026 Q3: adrs/2026/q3/index.md
+          - 2026 Q4: adrs/2026/q4/index.md
+      - PDRs:
+          - pdrs/index.md
+          - 2026 Q2: pdrs/2026/q2/index.md
+          - 2026 Q3: pdrs/2026/q3/index.md
+  - Investigations:
+      - DB Command-Timeout Audit: investigations/db-command-timeout-audit.md
+      - Scoped Storage Load Test: investigations/2026-11-11-scoped-storage-load-test.md
+      - BM25 Index File Spike: investigations/2026-10-13-fts-bm25-index-spike.md
+      - Return-Volume Ablation: investigations/2026-09-24-return-volume-ablation.md
+      - VPC-CNI Netpol Sandbox Race: investigations/2026-08-04-vpc-cni-netpol-sandbox-race.md
+      - Tool Authz Wrong Substrate: investigations/2026-07-13-tool-authz-wrong-substrate.md
+      - Plan Generation Reliability: investigations/2026-06-27-plan-generation-reliability.md
+      - USGS WFS Outage: investigations/2026-06-26-usgs-wfs-outage.md
+      - Integ Pipeline Aspen Race: investigations/2026-05-19-integ-pipeline-aspen-race-condition.md

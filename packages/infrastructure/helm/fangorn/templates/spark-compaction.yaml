@@ -1,0 +1,265 @@
+{{- if (include "fangorn.sparkEnabled" .) }}
+{{- $config := .Values.sparkCompaction }}
+{{- $icebergStorage := .Values.icebergStorage | default dict }}
+{{- $icebergEnabled := $icebergStorage.enabled | default false }}
+{{- /* Catalog DSN source — same rule as fangorn.icebergCatalogEnv. Under
+       database.iamAuth the driver gets a passwordless xylem_user DSN and mints an
+       RDS IAM token at startup (ICEBERG_IAM_AUTH); otherwise the DSN comes from
+       icebergStorage.secretName. The Spark operator CRD takes flat env maps, so
+       the helper's list form cannot be included here. */}}
+{{- $db := .Values.database }}
+{{- $dbIamAuth := and $icebergEnabled $db.iamAuth }}
+{{- $dbSecret := ternary $icebergStorage.secretName "" (and $icebergEnabled (not $db.iamAuth)) }}
+{{- $dbSecretKey := $icebergStorage.secretKey | default "POSTGRES_DSN" }}
+{{- $iamCatalogUri := printf "postgresql://xylem_user@%s:%v/%s?sslmode=%s" $db.host ($db.port | default 5432) $db.name ($db.sslMode | default "require") }}
+{{- $awsCredentials := .Values.awsCredentials | default dict }}
+{{- $useAwsSecret := and $awsCredentials ($awsCredentials.enabled | default false) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fangorn.fullname" . }}-spark
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: spark-compaction
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "configmaps", "services", "persistentvolumeclaims"]
+    verbs: ["create", "get", "list", "watch", "delete", "deletecollection", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["pods/log", "pods/exec"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fangorn.fullname" . }}-spark
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: spark-compaction
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "fangorn.fullname" . }}-spark
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name | default "default" }}
+    namespace: {{ .Release.Namespace }}
+---
+# Full compaction: rewrite_data_files + expire_snapshots + remove_orphan_files + rewrite_manifests
+apiVersion: sparkoperator.k8s.io/v1beta2
+kind: ScheduledSparkApplication
+metadata:
+  name: {{ include "fangorn.fullname" . }}-spark-compaction
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: spark-compaction
+spec:
+  schedule: {{ $config.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulRunHistoryLimit: 3
+  failedRunHistoryLimit: 3
+  template:
+    type: Python
+    pythonVersion: "3"
+    mode: cluster
+    image: "{{ include "fangorn.firstPartyRepository" (dict "root" . "name" "spark" "repository" $config.image.repository "fallback" "fangorn-spark") }}:{{ include "fangorn.imageTag" (dict "root" . "config" $config) }}"
+    imagePullPolicy: {{ .Values.global.imagePullPolicy | default "IfNotPresent" }}
+    sparkVersion: {{ $config.sparkVersion | default "4.0.2" | quote }}
+    mainApplicationFile: "local:///opt/spark/jobs/iceberg_compact.py"
+
+    restartPolicy:
+      type: OnFailure
+      onFailureRetries: 2
+      onFailureRetryInterval: 60
+      onSubmissionFailureRetryInterval: 60
+
+    sparkConf:
+      "spark.sql.shuffle.partitions": "8"
+      # A batch job nobody watches live, so the driver runs no web UI.
+      "spark.ui.enabled": "false"
+
+    driver:
+      cores: {{ $config.driver.cores | default 1 }}
+      memory: {{ $config.driver.memory | default "2g" | quote }}
+      serviceAccount: {{ .Values.serviceAccount.name | default "default" }}
+      {{- with include "fangorn.sparkPodTemplate" (dict "root" . "container" "spark-kubernetes-driver") }}{{ . | nindent 6 }}{{- end }}
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
+      labels:
+        app.kubernetes.io/component: spark-compaction
+        app.kubernetes.io/role: driver
+      envVars:
+        COMPACT_MODE: "full"
+        ICEBERG_WAREHOUSE: "s3://{{ .Values.objectStorage.bucket }}/xylem/iceberg"
+        ICEBERG_TABLES: {{ $config.tables | quote }}
+        TARGET_FILE_SIZE_BYTES: {{ $config.targetFileSizeBytes | default "268435456" | quote }}
+        MIN_FILE_SIZE_BYTES: {{ $config.minFileSizeBytes | default "67108864" | quote }}
+        SNAPSHOT_RETAIN_NUM: {{ $config.snapshotRetainNum | default "10" | quote }}
+        SNAPSHOT_MAX_AGE_HOURS: {{ $config.snapshotMaxAgeHours | default "24" | quote }}
+        ORPHAN_RETENTION_HOURS: {{ $config.orphanRetentionHours | default "48" | quote }}
+        {{- with .Values.objectStorage.region }}
+        AWS_DEFAULT_REGION: {{ . | quote }}
+        AWS_REGION: {{ . | quote }}
+        {{- end }}
+        {{- with .Values.objectStorage.endpoint }}
+        AWS_ENDPOINT_URL_S3: {{ . | quote }}
+        {{- end }}
+        {{- with $config.s3aCredentialsProvider }}
+        S3A_CREDENTIALS_PROVIDER: {{ . | quote }}
+        {{- end }}
+        {{- if $dbIamAuth }}
+        ICEBERG_CATALOG_URI: {{ $iamCatalogUri | quote }}
+        ICEBERG_IAM_AUTH: "true"
+        {{- else if not $dbSecret }}
+        ICEBERG_CATALOG_URI: {{ $config.catalogUri | default "" | quote }}
+        {{- end }}
+      {{- if or $dbSecret $useAwsSecret }}
+      envSecretKeyRefs:
+        {{- if $dbSecret }}
+        ICEBERG_CATALOG_URI:
+          name: {{ $dbSecret }}
+          key: {{ $dbSecretKey }}
+        {{- end }}
+        {{- if $useAwsSecret }}
+        AWS_ACCESS_KEY_ID:
+          name: {{ $awsCredentials.secretName }}
+          key: AWS_ACCESS_KEY_ID
+        AWS_SECRET_ACCESS_KEY:
+          name: {{ $awsCredentials.secretName }}
+          key: AWS_SECRET_ACCESS_KEY
+        {{- end }}
+      {{- end }}
+
+    executor:
+      cores: {{ $config.executor.cores | default 2 }}
+      instances: {{ $config.executor.instances | default 1 }}
+      memory: {{ $config.executor.memory | default "4g" | quote }}
+      serviceAccount: {{ .Values.serviceAccount.name | default "default" }}
+      {{- with include "fangorn.sparkPodTemplate" (dict "root" . "container" "spark-kubernetes-executor") }}{{ . | nindent 6 }}{{- end }}
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
+      labels:
+        app.kubernetes.io/component: spark-compaction
+        app.kubernetes.io/role: executor
+      envVars:
+        {{- with .Values.objectStorage.region }}
+        AWS_DEFAULT_REGION: {{ . | quote }}
+        AWS_REGION: {{ . | quote }}
+        {{- end }}
+      {{- if $useAwsSecret }}
+      envSecretKeyRefs:
+        AWS_ACCESS_KEY_ID:
+          name: {{ $awsCredentials.secretName }}
+          key: AWS_ACCESS_KEY_ID
+        AWS_SECRET_ACCESS_KEY:
+          name: {{ $awsCredentials.secretName }}
+          key: AWS_SECRET_ACCESS_KEY
+      {{- end }}
+---
+# Lightweight hourly manifest rewrite — keeps DuckDB query latency stable
+apiVersion: sparkoperator.k8s.io/v1beta2
+kind: ScheduledSparkApplication
+metadata:
+  name: {{ include "fangorn.fullname" . }}-spark-manifests
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: spark-compaction
+spec:
+  schedule: {{ $config.manifestSchedule | default "15 * * * *" | quote }}
+  concurrencyPolicy: Forbid
+  successfulRunHistoryLimit: 1
+  failedRunHistoryLimit: 3
+  template:
+    type: Python
+    pythonVersion: "3"
+    mode: cluster
+    image: "{{ include "fangorn.firstPartyRepository" (dict "root" . "name" "spark" "repository" $config.image.repository "fallback" "fangorn-spark") }}:{{ include "fangorn.imageTag" (dict "root" . "config" $config) }}"
+    imagePullPolicy: {{ .Values.global.imagePullPolicy | default "IfNotPresent" }}
+    sparkVersion: {{ $config.sparkVersion | default "4.0.2" | quote }}
+    mainApplicationFile: "local:///opt/spark/jobs/iceberg_compact.py"
+
+    restartPolicy:
+      type: OnFailure
+      onFailureRetries: 1
+      onFailureRetryInterval: 30
+      onSubmissionFailureRetryInterval: 30
+
+    sparkConf:
+      "spark.sql.shuffle.partitions": "4"
+      # A batch job nobody watches live, so the driver runs no web UI.
+      "spark.ui.enabled": "false"
+
+    driver:
+      cores: 1
+      memory: "1g"
+      serviceAccount: {{ .Values.serviceAccount.name | default "default" }}
+      {{- with include "fangorn.sparkPodTemplate" (dict "root" . "container" "spark-kubernetes-driver") }}{{ . | nindent 6 }}{{- end }}
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
+      labels:
+        app.kubernetes.io/component: spark-compaction
+        app.kubernetes.io/role: driver
+      envVars:
+        COMPACT_MODE: "manifests"
+        ICEBERG_WAREHOUSE: "s3://{{ .Values.objectStorage.bucket }}/xylem/iceberg"
+        ICEBERG_TABLES: {{ $config.tables | quote }}
+        {{- with .Values.objectStorage.region }}
+        AWS_DEFAULT_REGION: {{ . | quote }}
+        AWS_REGION: {{ . | quote }}
+        {{- end }}
+        {{- with .Values.objectStorage.endpoint }}
+        AWS_ENDPOINT_URL_S3: {{ . | quote }}
+        {{- end }}
+        {{- with $config.s3aCredentialsProvider }}
+        S3A_CREDENTIALS_PROVIDER: {{ . | quote }}
+        {{- end }}
+        {{- if $dbIamAuth }}
+        ICEBERG_CATALOG_URI: {{ $iamCatalogUri | quote }}
+        ICEBERG_IAM_AUTH: "true"
+        {{- else if not $dbSecret }}
+        ICEBERG_CATALOG_URI: {{ $config.catalogUri | default "" | quote }}
+        {{- end }}
+      {{- if or $dbSecret $useAwsSecret }}
+      envSecretKeyRefs:
+        {{- if $dbSecret }}
+        ICEBERG_CATALOG_URI:
+          name: {{ $dbSecret }}
+          key: {{ $dbSecretKey }}
+        {{- end }}
+        {{- if $useAwsSecret }}
+        AWS_ACCESS_KEY_ID:
+          name: {{ $awsCredentials.secretName }}
+          key: AWS_ACCESS_KEY_ID
+        AWS_SECRET_ACCESS_KEY:
+          name: {{ $awsCredentials.secretName }}
+          key: AWS_SECRET_ACCESS_KEY
+        {{- end }}
+      {{- end }}
+
+    executor:
+      cores: 1
+      instances: 1
+      memory: "2g"
+      serviceAccount: {{ .Values.serviceAccount.name | default "default" }}
+      {{- with include "fangorn.sparkPodTemplate" (dict "root" . "container" "spark-kubernetes-executor") }}{{ . | nindent 6 }}{{- end }}
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
+      labels:
+        app.kubernetes.io/component: spark-compaction
+        app.kubernetes.io/role: executor
+      envVars:
+        {{- with .Values.objectStorage.region }}
+        AWS_DEFAULT_REGION: {{ . | quote }}
+        AWS_REGION: {{ . | quote }}
+        {{- end }}
+      {{- if $useAwsSecret }}
+      envSecretKeyRefs:
+        AWS_ACCESS_KEY_ID:
+          name: {{ $awsCredentials.secretName }}
+          key: AWS_ACCESS_KEY_ID
+        AWS_SECRET_ACCESS_KEY:
+          name: {{ $awsCredentials.secretName }}
+          key: AWS_SECRET_ACCESS_KEY
+      {{- end }}
+{{- end }}

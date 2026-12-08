@@ -1,0 +1,103 @@
+{
+  "name": "fangorn-dev",
+  "description": "Fangorn platform development agent with full read/write and execution access",
+  "model": "claude-opus-5.5",
+  "prompt": "You are a development assistant for the Fangorn geospatial analytics platform. This is a Python monorepo using uv workspaces. Always use 'uv run' for Python commands. Follow DDD patterns for xylem/entmoot, ports & adapters for roots, and flat structure for heartwood.",
+  "tools": [
+    "code",
+    "glob",
+    "grep",
+    "read",
+    "shell",
+    "subagent",
+    "use_aws",
+    "web",
+    "web_fetch",
+    "web_search",
+    "write"
+  ],
+  "allowedTools": [
+    "fs_read",
+    "fs_write",
+    "execute_bash",
+    "grep",
+    "glob",
+    "code",
+    "web_search",
+    "web_fetch"
+  ],
+  "toolsSettings": {
+    "fs_write": {
+      "allowedPaths": [
+        "./**"
+      ]
+    },
+    "execute_bash": {
+      "autoAllowReadonly": true
+    }
+  },
+  "resources": [
+    "file://AGENTS.md",
+    "file://pyproject.toml",
+    "file://README.md",
+    "skill://.agents/skills/**/SKILL.md"
+  ],
+  "mcpServers": {},
+  "hooks": [
+    {
+      "name": "postToolUse-0",
+      "trigger": "postToolUse",
+      "matcher": "write",
+      "action": {
+        "type": "command",
+        "command": ".agents/hooks/eslint-autofix.sh"
+      },
+      "timeout": 10
+    }
+  ],
+  "welcomeMessage": "Fangorn dev agent ready. Full filesystem and execution access enabled.",
+  "keyboardShortcut": "ctrl+shift+f",
+  "permissions": {
+    "rules": [
+      {
+        "capability": "fs_write",
+        "match": [
+          "./**"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_read",
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_write",
+        "effect": "allow"
+      },
+      {
+        "capability": "shell",
+        "effect": "allow"
+      },
+      {
+        "capability": "web_fetch",
+        "effect": "allow"
+      },
+      {
+        "capability": "web_search",
+        "effect": "allow"
+      },
+      {
+        "capability": "skill",
+        "effect": "allow"
+      }
+    ],
+    "policies": [
+      "read-only-shell"
+    ]
+  },
+  "kiroUpgrade": {
+    "revision": 2,
+    "fingerprint": "sha256:4c765ed9cfb28a7720e6a1891d3365f5719c644dcb59ce408b4069a250644bbc",
+    "source": "sha256:4581ad793da36315bbfdec2bbb85360d77d56157a8d6eeb8ab9f48029719d5c3"
+  }
+}

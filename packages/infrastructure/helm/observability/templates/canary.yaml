@@ -1,0 +1,76 @@
+{{- if .Values.canary.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: fangorn-canary
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: canary
+spec:
+  schedule: {{ .Values.canary.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 120
+      template:
+        metadata:
+          labels:
+            {{- include "observability.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: canary
+        spec:
+          {{- with include "observability.imagePullSecrets" . }}{{ . | nindent 10 }}{{- end }}
+          {{- if .Values.serviceAccount.name }}
+          serviceAccountName: {{ .Values.serviceAccount.name }}
+          {{- end }}
+          {{- if .Values.canary.hostAliases }}
+          hostAliases:
+            {{- toYaml .Values.canary.hostAliases | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: canary
+              image: "{{ .Values.canary.image.repository }}:{{ .Values.canary.image.tag }}"
+              {{- with (include "observability.extraVolumeMounts" . | trim) }}
+              volumeMounts:
+                {{- . | nindent 16 }}
+              {{- end }}
+              command:
+                - uv
+                - run
+                - --no-sync
+                - pytest
+                - packages/tests/integration/canary/
+                - -v
+                - --tb=short
+              env:
+                - name: FANGORN_GATEWAY_URL
+                  value: {{ .Values.canary.baseUrl | quote }}
+                - name: CANARY_METRICS_BACKEND
+                  value: {{ .Values.canary.metricsBackend | quote }}
+                {{- if eq .Values.track "aws" }}
+                - name: AWS_REGION
+                  value: {{ .Values.aws.region | quote }}
+                - name: FANGORN_ENV
+                  value: {{ .Values.aws.environment | quote }}
+                {{- if .Values.canary.cognito }}
+                - name: COGNITO_DOMAIN
+                  value: {{ .Values.canary.cognito.domain | quote }}
+                - name: COGNITO_CLIENT_ID
+                  value: {{ .Values.canary.cognito.clientId | quote }}
+                {{- if .Values.canary.cognito.secretName }}
+                - name: COGNITO_CLIENT_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.canary.cognito.secretName }}
+                      key: client-secret
+                {{- end }}
+                {{- end }}
+                {{- end }}
+                {{- with include "observability.extraEnv" . }}{{ . | nindent 16 }}{{- end }}
+          restartPolicy: Never
+          {{- with (include "observability.extraVolumes" . | trim) }}
+          volumes:
+            {{- . | nindent 12 }}
+          {{- end }}
+{{- end }}

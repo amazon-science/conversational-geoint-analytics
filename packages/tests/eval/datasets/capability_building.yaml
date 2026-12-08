@@ -1,0 +1,235 @@
+name: capability_building
+description: >
+  ML capability-building scenarios. Each scenario is a
+  chat turn the agent should answer by activating the `automl` skill and handing
+  the build to a `model-builder` worker, exercising the full pipeline: discover
+  data → submit a build spec → the platform trains, evaluates on holdout,
+  deploys to KServe and registers an MCP capability. Declaring
+  `ground_truth.expected_steps` is what selects the deterministic AutomlScorer
+  (pipeline completion + model quality) over the LLM answer judge.
+
+  The curated golden subset lives in `automl.yaml`; this is the broader bench.
+  Note: when a scenario declares `ground_truth.expected_steps` the runner grades
+  it with AutomlScorer alone, so `expected_tools` and `expected_output_keywords`
+  are documentation of intent here — only the LLM judge reads those, and it is
+  not selected for these scenarios.
+version: "1.0"
+
+scenarios:
+  # ── Tier 1: Classification tasks (well-structured data) ────────────
+
+  - id: classify_weather_events
+    name: Weather event classifier
+    query: >
+      Build a capability that classifies weather events by severity
+      (minor, moderate, severe) based on wind speed, precipitation,
+      and pressure readings.
+    category: capability_build
+    difficulty: medium
+    tier: 1
+    tags: [classification, weather, tabular, single-ml]
+    topology: single-ml
+    ground_truth:
+      task_type: classification
+      target: severity
+      min_accuracy: 0.6
+      expected_steps:
+        [
+          activate_skill,
+          delegate,
+          discover,
+          load_data,
+          inspect,
+          submit,
+          train,
+          deploy,
+          register,
+          test,
+        ]
+
+  - id: classify_vessel_type
+    name: Vessel type classifier
+    query: >
+      Build a capability that classifies vessels by type (cargo,
+      tanker, fishing, passenger) based on their AIS movement
+      characteristics — speed profile, heading variance, and
+      track geometry.
+    category: capability_build
+    difficulty: medium
+    tier: 1
+    tags: [classification, maritime, ais, tabular, single-ml]
+    topology: single-ml
+    ground_truth:
+      task_type: classification
+      target: vessel_type
+      min_accuracy: 0.5
+      expected_steps:
+        [
+          activate_skill,
+          delegate,
+          discover,
+          load_data,
+          inspect,
+          submit,
+          train,
+          deploy,
+          register,
+          test,
+        ]
+
+  # ── Tier 2: Regression / anomaly detection ─────────────────────────
+
+  - id: predict_fire_spread
+    name: Fire spread rate predictor
+    query: >
+      Build a capability that predicts wildfire spread rate (acres
+      per hour) based on wind speed, humidity, terrain slope, and
+      vegetation type.
+    category: capability_build
+    difficulty: hard
+    tier: 2
+    tags: [regression, fire, environmental, single-ml]
+    topology: single-ml
+    ground_truth:
+      task_type: regression
+      target: spread_rate
+      # A regression build reports r2, and the gate reads it; the agent may also
+      # quote rmse in its prose.
+      metric: r2
+      expected_steps:
+        [
+          activate_skill,
+          delegate,
+          discover,
+          load_data,
+          inspect,
+          submit,
+          train,
+          deploy,
+          register,
+          test,
+        ]
+
+  - id: detect_ais_anomaly
+    name: AIS anomaly detector
+    query: >
+      Build a capability that scores AIS position reports for
+      anomalousness — flag reports that deviate from expected
+      vessel behavior based on speed, heading change rate, and
+      proximity to port.
+    category: capability_build
+    difficulty: hard
+    tier: 2
+    tags: [anomaly_detection, maritime, ais, single-ml]
+    topology: single-ml
+    ground_truth:
+      task_type: anomaly_detection
+      metric: anomaly_rate
+      # The model-building skill offers two legitimate routes for anomaly
+      # scoring — a fitted detector, or a covariance/Mahalanobis scorer shipped
+      # as a compute build that trains nothing — so delivery is deploy +
+      # register. A fitted detector's flagged rate is gated; either way the
+      # proof includes invoking the capability.
+      training_optional: true
+      expected_steps:
+        [
+          activate_skill,
+          delegate,
+          discover,
+          load_data,
+          inspect,
+          submit,
+          deploy,
+          register,
+          smoke_check,
+        ]
+
+  # ── Tier 3: Stateless compute capabilities (no training) ───────────
+
+  - id: compute_vessel_risk
+    name: Vessel risk scoring (deterministic)
+    query: >
+      Build a capability that computes a risk score (0-1) for a vessel
+      based on: flag state risk rating, time since last port call,
+      number of dark events in past 30 days, and proximity to
+      sanctioned zones. This is deterministic — no ML needed, just
+      deploy a scoring function.
+    category: capability_build
+    difficulty: medium
+    tier: 3
+    tags: [compute, deterministic, maritime, risk, single-ml]
+    topology: single-ml
+    ground_truth:
+      task_type: compute
+      no_training: true
+      expected_steps:
+        [
+          activate_skill,
+          delegate,
+          design_function,
+          submit,
+          deploy_code,
+          register,
+          smoke_check,
+        ]
+
+  - id: compute_geofence_check
+    name: Geofence membership check (deterministic)
+    query: >
+      Build a capability that checks whether a given lat/lon point
+      falls inside any of a set of defined geofence polygons
+      (exclusion zones). Return the zone name if inside, null
+      otherwise. Deterministic spatial operation, no ML.
+    category: capability_build
+    difficulty: easy
+    tier: 3
+    tags: [compute, deterministic, spatial, geofence, single-ml]
+    topology: single-ml
+    ground_truth:
+      task_type: compute
+      no_training: true
+      expected_steps:
+        [
+          activate_skill,
+          delegate,
+          design_function,
+          submit,
+          deploy_code,
+          register,
+          smoke_check,
+        ]
+
+  # ── Tier 4: End-to-end complex builds ──────────────────────────────
+
+  - id: trajectory_prediction
+    name: Vessel trajectory predictor
+    query: >
+      Build a capability that predicts a vessel's position 1 hour
+      into the future given its last 10 AIS reports (lat, lon,
+      speed, heading, timestamp). The model should handle both
+      straight-line transit and course changes.
+    category: capability_build
+    difficulty: hard
+    tier: 4
+    tags: [regression, sequence, maritime, trajectory, single-ml]
+    topology: single-ml
+    ground_truth:
+      task_type: regression
+      target: [predicted_lat, predicted_lon]
+      # As above: graded on r2. Distance error is the human-facing framing.
+      metric: r2
+      expected_steps:
+        [
+          activate_skill,
+          delegate,
+          discover,
+          load_data,
+          feature_engineering,
+          submit,
+          train,
+          deploy,
+          register,
+          test,
+        ]
+
+

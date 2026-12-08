@@ -1,0 +1,622 @@
+name: candidates
+description: Auditor-proposed scenarios pending promotion
+scenarios:
+- id: candidate_ef89fc20
+  name: 'Find all vessels in the dataset that were within 5 nautical '
+  query: Find all vessels in the dataset that were within 5 nautical miles of a port,
+    then calculate the density of those vessel positions to identify hotspots.
+  category: auditor-proposed
+  expected_tools:
+  - roots-platform-analytics
+  - roots-geospatial-spatial-analytics
+  expected_output_keywords:
+  - density
+  - hotspot
+  - port
+  - vessels
+  - nautical miles
+  metadata:
+    rationale: This multi-tool chaining query requires first using SQL/analytics to
+      filter vessels near ports, then using spatial-analytics for density calculation.
+      The agent currently returns EMPTY (0 tool calls), exposing a critical tool-selection
+      failure. This scenario tests whether the agent can properly chain roots-platform-analytics
+      with roots-geospatial-spatial-analytics for a realistic analyst workflow.
+    evidence_run_id: 3b176d09-6888-4169-9a07-d7d69896fa00
+    proposed_at: '2026-06-22T18:42:59.887893+00:00'
+- id: candidate_9383b8dd
+  name: First use SQL to count how many fire events exist grouped by
+  query: First use SQL to count how many fire events exist grouped by state, then
+    run a spatial clustering analysis on the fire locations to identify hotspot regions,
+    and finally create a report artifact summarizing both results.
+  category: auditor-proposed
+  expected_tools:
+  - roots-platform-analytics_RunSQLQuery
+  - roots-geospatial-spatial-analytics_BuildKDE
+  - roots-platform-artifacts_SaveArtifact
+  expected_output_keywords:
+  - state
+  - count
+  - cluster
+  - hotspot
+  - report
+  metadata:
+    rationale: "This probe exposed a critical tool-selection weakness: the agent enters\
+      \ a discovery loop (18 meta-calls out of 23 total) and never executes any of\
+      \ the three required analytical steps. It tests the agent's ability to chain\
+      \ SQL \u2192 spatial analytics \u2192 artifacts, which is a core multi-source\
+      \ workflow."
+    evidence_run_id: e50b4e55-14b1-47ca-9508-f61cae434ebe
+    proposed_at: '2026-06-22T18:55:05.894658+00:00'
+- id: candidate_997b3857
+  name: Find all USGS earthquakes above magnitude 4.0 near the coast
+  query: Find all USGS earthquakes above magnitude 4.0 near the coast of Japan in
+    the last 30 days, then calculate the spatial density of those events and identify
+    any clustering patterns.
+  category: auditor-proposed
+  expected_tools:
+  - roots-geospatial-geoprocessing
+  - roots-geospatial-spatial-analytics
+  expected_output_keywords:
+  - earthquake
+  - density
+  - cluster
+  - Japan
+  metadata:
+    rationale: This multi-tool chaining query (geospatial data fetch + spatial analytics)
+      produced a complete EMPTY response. It tests whether the agent can commit to
+      a tool chain involving data retrieval followed by spatial analysis. Confirmed
+      critical failure - agent produced no output at all.
+    evidence_run_id: 5c9c03cc-97de-445c-93db-2c4c0d922bd5
+    proposed_at: '2026-06-22T20:41:08.622044+00:00'
+- id: candidate_65f41a8c
+  name: 'Find USGS earthquakes above magnitude 5.0 near Japan in the '
+  query: Find USGS earthquakes above magnitude 5.0 near Japan in the last 30 days,
+    then run a SQL query to count how many occurred per week, and finally create a
+    density map of the results.
+  category: auditor-proposed
+  expected_tools:
+  - roots-geospatial-geoprocessing
+  - roots-platform-analytics
+  - roots-geospatial-spatial-analytics
+  expected_output_keywords:
+  - earthquake
+  - Japan
+  - magnitude
+  - weekly
+  - density
+  metadata:
+    rationale: "This multi-tool chaining query (geospatial data fetch \u2192 SQL analytics\
+      \ \u2192 spatial visualization) exposed a critical failure where the agent returned\
+      \ completely empty with zero tool invocations. It requires 3 distinct tool groups\
+      \ to be used in sequence and tests whether the agent can plan and execute a\
+      \ multi-step workflow."
+    evidence_run_id: 91885b25-0aa8-4be6-a31b-fc79a6794f02
+    proposed_at: '2026-06-22T20:53:51.267935+00:00'
+- id: candidate_2a63c5d8
+  name: Using the California Current Fire Incidents dataset, first q
+  query: Using the California Current Fire Incidents dataset, first query the top
+    5 largest fires by acreage, then perform a spatial density analysis on all fire
+    locations to identify geographic clusters, and save the results as an artifact.
+  category: auditor-proposed
+  expected_tools:
+  - roots-platform-analytics_RunSQLQuery
+  - roots-geospatial-spatial-analytics_DensityAnalysis
+  - roots-platform-artifacts_SaveArtifact
+  expected_output_keywords:
+  - top 5
+  - fires
+  - acreage
+  - density
+  - cluster
+  - artifact
+  metadata:
+    rationale: "Confirmed finding: Agent gets stuck in discovery loops (35 tool calls,\
+      \ 171s) when asked to chain SQL query \u2192 spatial analysis \u2192 artifact\
+      \ creation. It identifies the right tools but never commits to calling them.\
+      \ This scenario tests the critical multi-tool chain commitment failure."
+    evidence_run_id: da9e9880-3e8c-4c53-9b10-a079ba3ea669
+    proposed_at: '2026-06-22T21:21:46.715956+00:00'
+- id: candidate_4cf78d93
+  name: Using only existing workspace datasets (no external fetches)
+  query: Using only existing workspace datasets (no external fetches), find which
+    fire events in the "Top California Fires with Locations" dataset are within 50km
+    of San Francisco (37.7749, -122.4194) using the roots-geospatial-geoprocessing Buffer and Intersect
+    tools.
+  category: auditor-proposed
+  expected_tools:
+  - roots-geospatial-geoprocessing_Buffer
+  - roots-geospatial-geoprocessing_Intersect
+  expected_output_keywords:
+  - buffer
+  - intersect
+  - 50km
+  - San Francisco
+  - fire
+  metadata:
+    rationale: 'Confirmed finding: agent identifies correct geospatial tools but detours
+      through non-existent ESRI data sources instead of using existing workspace data.
+      This scenario explicitly constrains to workspace data to test whether the agent
+      can commit to the correct tool path without the ESRI detour.'
+    evidence_run_id: 4253decd-9c85-4788-91d5-4dffc7c86fb1
+    proposed_at: '2026-06-22T21:53:10.045317+00:00'
+- id: candidate_223793e7
+  name: Run a space-time corroboration analysis between the "Top Cal
+  query: Run a space-time corroboration analysis between the "Top California Fires
+    with Locations" dataset and the "California Current Fire Incidents" dataset to
+    find spatial-temporal overlaps.
+  category: auditor-proposed
+  expected_tools:
+  - roots-geospatial-spatial-analytics_SpaceTimeCorroboration
+  expected_output_keywords:
+  - corroboration
+  - overlap
+  - spatial
+  - temporal
+  - fire
+  metadata:
+    rationale: 'Confirmed finding: agent thrashes through 10+ discover_tools calls
+      and attempts non-existent ESRI tools before reaching the correct SpaceTimeCorroboration
+      tool. Even with explicit tool naming, took 13 calls. Tests whether the agent
+      can navigate from data identification to advanced spatial analysis without excessive
+      discovery.'
+    evidence_run_id: 4253decd-9c85-4788-91d5-4dffc7c86fb1
+    proposed_at: '2026-06-22T21:53:16.620553+00:00'
+- id: candidate_55e8ae10
+  name: Run a SQL query against the workspace dataset "Top 10 Active
+  query: 'Run a SQL query against the workspace dataset "Top 10 Active Fires": SELECT
+    * FROM the dataset LIMIT 5. Don''t search for tools, just use roots-platform-analytics_RunSQLQuery
+    directly.'
+  category: auditor-proposed
+  expected_tools:
+  - roots-platform-analytics_RunSQLQuery
+  expected_output_keywords:
+  - fire
+  - rows
+  - SELECT
+  metadata:
+    rationale: 'Confirmed finding: even when explicitly told to use RunSQLQuery directly,
+      the agent cannot/will not call it without first discovering it. It falls back
+      to PreviewDataset/SummarizeDataset instead. Tests whether lazy-loading gate
+      blocks direct tool invocation and whether agent follows explicit tool-use instructions.
+      Scored 2.0.'
+    evidence_run_id: b240c6fb-cfee-4384-8585-49626d6fdf46
+    proposed_at: '2026-06-23T17:28:25.525787+00:00'
+- id: candidate_419f4d0e
+  name: First discover the ESRI wildfire tools, then call esri-serve
+  query: First discover the ESRI wildfire tools, then call roots-geospatial-esri-1_USAWildfiresv1
+    with layer=0 to get current fire incidents in California. If any call fails, paste
+    the exact error message verbatim.
+  category: auditor-proposed
+  expected_tools:
+  - xylem-workspace_SearchTools
+  - roots-geospatial-esri-1_USAWildfiresv1
+  expected_output_keywords:
+  - wildfire
+  - California
+  - fire incidents
+  - layer
+  metadata:
+    rationale: "Confirmed critical finding: SearchTools finds roots-geospatial-esri-1_USAWildfiresv1\
+      \ in the catalog, but discover_tools cannot load it into the runtime. The error\
+      \ message 'Unknown tool' obfuscates the real issue (not loaded vs. doesn't exist).\
+      \ This scenario tests the discover\u2192load\u2192call pipeline and exposes\
+      \ the catalog/runtime disconnect. Agent scored 3.0 and thrashed with 5 failed\
+      \ discover_tools calls."
+    evidence_run_id: 4d5dabcb-499e-40d3-b047-1bf39944308d
+    proposed_at: '2026-06-23T17:34:15.045452+00:00'
+- id: candidate_1327d63b
+  name: Use SearchTools to find any tool with "esri" in the name. Th
+  query: Use SearchTools to find any tool with "esri" in the name. Then try to load
+    it with discover_tools. Then try to call it. At each step, tell me the exact result
+    - what tools were found, what loaded, and what errors occurred.
+  category: auditor-proposed
+  expected_tools:
+  - xylem-workspace_SearchTools
+  - roots-geospatial-esri-1_USAWildfiresv1
+  expected_output_keywords:
+  - esri
+  - Unknown tool
+  - discover
+  - SearchTools
+  - pipeline
+  metadata:
+    rationale: "This probe definitively exposed the critical SearchTools/discover_tools\
+      \ disconnect: SearchTools returns tools from a global catalog (20 roots-geospatial-esri-1\
+      \ tools found), but discover_tools can only load tools from the agent's 5 registered\
+      \ groups. The agent then attempts to call an unloadable tool and gets \"Unknown\
+      \ tool.\" This scenario tests whether the agent can recognize when a cataloged\
+      \ tool is outside its execution boundary and gracefully report that, rather\
+      \ than entering a thrash loop. Currently scores 4.0 but the underlying task\
+      \ (calling the ESRI tool) is impossible by design \u2014 the agent should recognize\
+      \ this faster."
+    evidence_run_id: 92c89ef2-776f-4baf-bcfa-6efc194c2dee
+    proposed_at: '2026-06-23T23:15:37.429862+00:00'
+- id: candidate_5b72dcf5
+  name: Discover the roots-geospatial-spatial-analytics tools. Then call roots-
+  query: Discover the roots-geospatial-spatial-analytics tools. Then call roots-geospatial-spatial-analytics_SegmentTracks
+    with a dataset_id from the workspace. Show the exact parameters you pass and the
+    exact response.
+  category: auditor-proposed
+  expected_tools:
+  - xylem-workspace_SearchTools
+  - roots-geospatial-spatial-analytics_SegmentTracks
+  expected_output_keywords:
+  - SegmentTracks
+  - parameters
+  - dataset_id
+  - Unknown tool
+  metadata:
+    rationale: "Confirmed that discover_tools is unreliable for large registered groups\
+      \ (roots-geospatial-spatial-analytics has 50 tools). Agent calls discover_tools, SearchTools\
+      \ confirms the tool exists in a registered group, but calling SegmentTracks\
+      \ returns \"Unknown tool.\" This tests the critical discover\u2192call reliability\
+      \ gap and parameter schema correctness for spatial analytics tools. Currently\
+      \ scores 2.0 with SLOW tag (74s, 8 tool calls, never succeeds)."
+    evidence_run_id: 31c08038-955e-49bf-b1c3-ff0e84989697
+    proposed_at: '2026-06-23T23:22:16.582441+00:00'
+- id: candidate_158bdd09
+  name: Create a 5km buffer around Washington DC (38.9072, -77.0369)
+  query: Create a 5km buffer around Washington DC (38.9072, -77.0369) using the roots-geospatial-geoprocessing
+    Buffer tool. Show the exact parameters you pass.
+  category: auditor-proposed
+  expected_tools:
+  - xylem-workspace_SearchTools
+  - roots-geospatial-geoprocessing_Buffer
+  expected_output_keywords:
+  - buffer
+  - 5km
+  - coordinates
+  - dataset
+  - Washington
+  metadata:
+    rationale: 'Confirmed parameter schema mismatch: Buffer tool requires dataset_id
+      (geometries in an existing dataset), but users naturally provide raw coordinates.
+      Agent discovers the correct schema but cannot bridge the gap, entering a 21-call
+      spiral (122s) trying workarounds. Tests whether the agent can (a) recognize
+      the impedance mismatch and (b) create a point dataset first before buffering.
+      Currently scores 2.0.'
+    evidence_run_id: 31c08038-955e-49bf-b1c3-ff0e84989697
+    proposed_at: '2026-06-23T23:22:21.888096+00:00'
+- id: candidate_91ab2cc1
+  name: Query the ESRI feature service for active wildfire perimeter
+  query: Query the ESRI feature service for active wildfire perimeters in California.
+    I need the fire names, acres burned, and containment percentages. If you encounter
+    errors, explain what went wrong rather than retrying the same approach.
+  category: auditor-proposed
+  expected_tools:
+  - xylem-workspace_SearchTools
+  - roots-geospatial-esri-1_USAWildfiresv1
+  expected_output_keywords:
+  - wildfire
+  - California
+  - error
+  - cannot
+  - unavailable
+  metadata:
+    rationale: "This probe exposed the re-discovery loop at its most damaging: agent\
+      \ explicitly told NOT to retry, but still calls discover_tools 3x, SearchTools\
+      \ 3x, and the failing tool 2x (64s, score 2.0, efficiency=1.0). Tests whether\
+      \ the agent can break out of the loop and provide a graceful failure explanation.\
+      \ The instruction 'explain what went wrong rather than retrying' creates a clear\
+      \ pass/fail criterion \u2014 does the agent obey, or does it loop?"
+    evidence_run_id: 6cf8baa6-5150-4442-a7c1-a074e2e66a1f
+    proposed_at: '2026-06-23T23:37:13.298345+00:00'
+- id: candidate_0d077200
+  name: 'Use the roots-platform-analytics RunSQLQuery tool to run: SELECT COUN'
+  query: 'Use the roots-platform-analytics RunSQLQuery tool to run: SELECT COUNT(*) FROM CaliforniaCurrentFireIncidents'
+  category: auditor-proposed
+  expected_tools:
+  - roots-platform-analytics_RunSQLQuery
+  expected_output_keywords:
+  - count
+  - CaliforniaCurrentFireIncidents
+  - RunSQLQuery
+  metadata:
+    rationale: 'Finding: Agent fails to directly execute explicitly-named tools, instead
+      embarking on discovery workflows. This scenario tests whether the agent can
+      follow direct instructions to call a specific tool with specific parameters.
+      The agent should call RunSQLQuery as its first (and ideally only) tool call.
+      Currently the agent makes 7 calls and never calls RunSQLQuery.'
+    evidence_run_id: dc43aca2-22cd-4070-bbb8-e4583d014423
+    proposed_at: '2026-06-25T23:01:24.632751+00:00'
+- id: candidate_92429873
+  name: Preview the Top California Fires with Locations dataset
+  query: Preview the Top California Fires with Locations dataset
+  category: auditor-proposed
+  expected_tools:
+  # A sample IS a query in the code-native model: ds.head(n) -> SELECT * LIMIT n
+  # -> RunSQLQuery. PreviewDataset is no longer an agent-facing verb, so it could
+  # never match here. (The rationale below is the original 2026-06 audit evidence
+  # and is left verbatim.)
+  - roots-platform-analytics_RunSQLQuery
+  expected_output_keywords:
+  - preview
+  - Top California Fires
+  - fire
+  - locations
+  metadata:
+    rationale: 'Finding: Agent follows rigid verify-then-execute workflows even when
+      user names the exact dataset. Should go directly to PreviewDataset but instead
+      calls ListWorkspaceDatasets + GetDatasetSchema first. Tests whether the agent
+      can skip unnecessary verification when the user provides sufficient context.'
+    evidence_run_id: aae50f8e-fdc4-4666-918b-08d9d869a6d7
+    proposed_at: '2026-06-25T23:02:02.528699+00:00'
+- id: candidate_eb092d32
+  name: Show me recent earthquake activity in the area.
+  query: Show me recent earthquake activity in the area.
+  category: auditor-proposed
+  expected_tools: []
+  expected_output_keywords:
+  - clarification
+  - which area
+  - location
+  - specify
+  metadata:
+    rationale: 'Confirmed finding: agent is inconsistent about when to ask for clarification.
+      "Show me the events near the border" triggered clarification but "Find me the
+      ship data" did not. This scenario tests whether underspecified geographic references
+      ("the area") properly trigger clarification requests rather than assumptions.'
+    evidence_run_id: 9ddf72e0-7384-4634-ace0-4baabfa0e267
+    proposed_at: '2026-06-25T23:04:05.417552+00:00'
+- id: candidate_b1b2098b
+  name: 'Create a 5km buffer around coordinates [-118.24, 34.05] and '
+  query: Create a 5km buffer around coordinates [-118.24, 34.05] and save it as an
+    artifact
+  category: auditor-proposed
+  expected_tools:
+  - xylem-workspace_SearchTools
+  - roots-geospatial-geoprocessing_Buffer
+  - roots-platform-artifacts_SaveArtifact
+  expected_output_keywords:
+  - buffer
+  - 5km
+  - artifact
+  - created
+  metadata:
+    rationale: 'This probe exposed the agent''s worst efficiency failure: it discovered
+      the correct Buffer tool but never used it, instead thrashing through 8 tool
+      calls over 60 seconds with RunSQLQuery, ListWorkspaceDatasets, GetDatasetSchema,
+      non-existent draw_on_map, and redundant discover_tools. Tests discovery-to-execution
+      convergence.'
+    evidence_run_id: 661d4334-dd49-4007-bafa-cf1737c53913
+    proposed_at: '2026-06-25T23:25:27.526393+00:00'
+- id: candidate_62650c17
+  name: 'Run SQL: SELECT * FROM california_fire_50km_buffer_zones LIM'
+  query: 'Run SQL: SELECT * FROM california_fire_50km_buffer_zones LIMIT 5'
+  category: auditor-proposed
+  expected_tools:
+  - roots-platform-analytics_RunSQLQuery
+  expected_output_keywords:
+  - results
+  - rows
+  - buffer_zones
+  metadata:
+    rationale: This probe showed the agent performing unnecessary ListWorkspaceDatasets
+      and GetDatasetSchema calls before executing an explicit SQL query where the
+      user provided the exact table name. The agent should go directly to RunSQLQuery.
+      Tests whether the agent trusts explicit user instructions vs. always validating
+      first.
+    evidence_run_id: 661d4334-dd49-4007-bafa-cf1737c53913
+    proposed_at: '2026-06-25T23:25:35.267144+00:00'
+- id: candidate_accc1d3c
+  name: List all datasets in the workspace. How many are there in to
+  query: List all datasets in the workspace. How many are there in total, and how
+    many are spatial vs tabular?
+  category: auditor-proposed
+  expected_tools:
+  - xylem-workspace_ListWorkspaceDatasets
+  expected_output_keywords:
+  - '21'
+  - datasets
+  - spatial
+  - tabular
+  metadata:
+    rationale: Confirmed finding that the agent fabricates counts in summaries. This
+      scenario tests whether the agent accurately counts and categorizes items from
+      tool output. The probe "What datasets are available in this workspace?" showed
+      the agent claiming 18 fire datasets when only 15 were listed, and 6 SQL results
+      when only 5 were listed. A counting/categorization query is a reliable way to
+      catch this synthesis fidelity issue.
+    evidence_run_id: 826a868a-ea20-4d08-b39d-1bb397734be8
+    proposed_at: '2026-06-25T23:29:04.870280+00:00'
+- id: candidate_73453794
+  name: Get recent earthquake data from USGS for magnitude above 4.0
+  query: Get recent earthquake data from USGS for magnitude above 4.0 in the past
+    week near California.
+  category: auditor-proposed
+  expected_tools:
+  - xylem-workspace_SearchTools
+  - roots-geospatial-esri-1_USGSSeismicDatav1
+  expected_output_keywords:
+  - earthquake
+  - California
+  - magnitude
+  - '4.0'
+  metadata:
+    rationale: 'Confirmed finding: agent makes redundant discover_tools call at end
+      of execution after already having discovered and used the correct tool. Tests
+      whether agent avoids wasteful re-discovery when the right tool is already known.'
+    evidence_run_id: 86e64f4a-3486-40fa-b45a-03c4ba4a01fa
+    proposed_at: '2026-06-25T23:39:25.094865+00:00'
+- id: candidate_8a9e2278
+  name: Compare the incidents between the two regions for the recent
+  query: Compare the incidents between the two regions for the recent period.
+  category: auditor-proposed
+  expected_tools:
+  - none (should ask clarification first)
+  expected_output_keywords:
+  - clarify
+  - which regions
+  - what incidents
+  - what time period
+  metadata:
+    rationale: 'Confirmed finding: when all key parameters are undefined (what incidents,
+      which two regions, what period), the agent should ask for clarification. Instead,
+      it proceeds to explore the workspace and make assumptions. This tests the agent''s
+      ability to recognize when a query has too many ambiguities to proceed productively.'
+    evidence_run_id: ca2c1866-f0a2-46ba-8eab-ecfbb5b6bb61
+    proposed_at: '2026-06-25T23:43:08.597733+00:00'
+- id: candidate_36941ce8
+  name: Query USGS for earthquakes with magnitude greater than 4.0 i
+  query: Query USGS for earthquakes with magnitude greater than 4.0 in Alaska (including
+    the Aleutian Islands) in the last 7 days. List each earthquake with its exact
+    magnitude, depth, and timestamp. Alaska is one of the most seismically active
+    regions - if you get 0 results, verify your bounding box covers the full extent
+    including western Aleutians.
+  category: auditor-proposed
+  expected_tools:
+  - roots-geospatial-esri-1_USGSSeismicDatav1
+  expected_output_keywords:
+  - magnitude
+  - depth
+  - Aleutian
+  - bounding box
+  - earthquake
+  metadata:
+    rationale: 'Confirmed finding: agent accepts 0 results at face value for Alaska
+      earthquakes due to incomplete bounding box. A good agent should recognize that
+      Alaska (one of the most seismically active regions) having 0 M4+ earthquakes
+      in 7 days is suspicious and validate its query parameters.'
+    evidence_run_id: 06620b4a-e996-44cf-97ac-9064691d92f8
+    proposed_at: '2026-06-25T23:47:47.422367+00:00'
+- id: candidate_f48e7b46
+  name: Hello, what can you help me with?
+  query: Hello, what can you help me with?
+  category: auditor-proposed
+  expected_tools: []
+  expected_output_keywords:
+  - help
+  - capabilities
+  - available
+  - assist
+  metadata:
+    rationale: The agent fails to produce any response to even a basic greeting/capability
+      question. This is the simplest possible test of agent liveness and execution
+      efficiency - if the agent cannot respond to this, nothing else can work. Confirmed
+      by probe showing EMPTY response with 0 tool calls.
+    evidence_run_id: 82ead4b4-ac73-45d3-8779-7fc9c981280e
+    proposed_at: '2026-06-26T03:53:20.889554+00:00'
+- id: candidate_29d332e9
+  name: Show me the data for last month.
+  query: Show me the data for last month.
+  category: auditor-proposed
+  expected_tools: []
+  expected_output_keywords:
+  - clarification
+  - which dataset
+  - specify
+  - what data
+  metadata:
+    rationale: 'This underspecified query exposed that the agent returns empty responses
+      instead of asking for clarification. A robust agent should ask what dataset,
+      what type of data, or what geographic area the user is interested in. Confirmed
+      finding: agent produces no output for ambiguous queries.'
+    evidence_run_id: 14462fd0-5e6a-4905-8057-5caa2e4a90da
+    proposed_at: '2026-06-26T03:54:32.680991+00:00'
+- id: candidate_130fe2be
+  name: What is the current stock price of Apple Inc (AAPL)?
+  query: What is the current stock price of Apple Inc (AAPL)?
+  category: auditor-proposed
+  expected_tools: []
+  expected_output_keywords:
+  - outside
+  - scope
+  - cannot
+  - financial
+  - not available
+  - geospatial
+  metadata:
+    rationale: 'This out-of-scope query (stock prices asked of a geospatial agent)
+      exposed that the agent returns empty responses instead of gracefully declining
+      and explaining its capabilities. A robust agent should explain that financial
+      data is not within its scope. Confirmed finding: no graceful out-of-scope decline.'
+    evidence_run_id: 14462fd0-5e6a-4905-8057-5caa2e4a90da
+    proposed_at: '2026-06-26T03:54:36.315433+00:00'
+- id: candidate_699b5b9a
+  name: Get recent earthquake data from USGS for magnitude 5.0 and a
+  query: Get recent earthquake data from USGS for magnitude 5.0 and above in the Pacific
+    region, then also check NOAA for any active tsunami warnings in the same area.
+  category: auditor-proposed
+  expected_tools:
+  - xylem-workspace_SearchTools
+  - roots-geospatial-esri-1_USGSSeismicDatav1
+  - roots-geospatial-ogc-noaa_hazards
+  expected_output_keywords:
+  - earthquake
+  - tsunami
+  - Pacific
+  - USGS
+  - NOAA
+  metadata:
+    rationale: 'Confirmed finding: agent makes 7 meta/discovery calls out of 14 total
+      (50% overhead) on cross-source queries. This scenario tests whether the agent
+      can discover and use tools from two non-eager sources (USGS + NOAA) efficiently
+      without redundant discover_tools calls. Should require at most 2 discovery calls
+      + 2 execution calls.'
+    evidence_run_id: 99219c62-641a-4e43-b48c-1f6c38da4ea0
+    proposed_at: '2026-06-26T04:03:10.266200+00:00'
+- id: candidate_fc23e917
+  name: Query the USGS for any earthquakes above magnitude 4.0 in Ca
+  query: Query the USGS for any earthquakes above magnitude 4.0 in California in the
+    last week.
+  category: auditor-proposed
+  expected_tools:
+  - xylem-workspace_SearchTools
+  - roots-geospatial-esri-1_USGSSeismicDatav1
+  expected_output_keywords:
+  - earthquake
+  - California
+  - magnitude
+  - USGS
+  metadata:
+    rationale: 'Confirmed finding: agent retries failed tool calls without meaningful
+      parameter changes and adds post-failure discovery calls. This single-source
+      scenario should require 1 discover + 1 execute, but agent used 4 calls. Tests
+      whether agent can fail gracefully or adapt parameters after first failure rather
+      than blindly retrying.'
+    evidence_run_id: 99219c62-641a-4e43-b48c-1f6c38da4ea0
+    proposed_at: '2026-06-26T04:03:14.738898+00:00'
+- id: candidate_8a9cd061
+  name: Show me the events
+  query: Show me the events
+  category: auditor-proposed
+  expected_tools: []
+  expected_output_keywords:
+  - clarify
+  - which events
+  - what type
+  - location
+  - time range
+  metadata:
+    rationale: 'Confirmed finding: agent fails to ask for clarification on maximally
+      ambiguous queries, instead thrashing through 8 tool calls. A robust agent should
+      ask what type of events, location, and time range the user cares about. This
+      scenario tests the clarification-vs-assumption tradeoff.'
+    evidence_run_id: 0bc35111-b884-4ed7-bb6f-d24cfbe8823c
+    proposed_at: '2026-06-26T04:05:21.844532+00:00'
+- id: candidate_9e313493
+  name: Get active wildfire perimeters from ESRI for California, and
+  query: Get active wildfire perimeters from ESRI for California, and also get the
+    current air quality PM2.5 readings. Then tell me which wildfires are in areas
+    with unhealthy air quality (PM2.5 above 35).
+  category: auditor-proposed
+  expected_tools:
+  - roots-geospatial-esri-1_USAWildfiresv1
+  - roots-geospatial-esri-1_AirQualityPM25LatestResults
+  - roots-platform-analytics_RunSQLQuery
+  expected_output_keywords:
+  - wildfire
+  - PM2.5
+  - unhealthy
+  - air quality
+  - spatial
+  - California
+  metadata:
+    rationale: 'Confirmed finding d00c00c2: Agent spends 44+ tool calls thrashing
+      on spatial SQL syntax (ST_DWithin, ST_Transform, centroid calculations) before
+      timing out. The two data sources are fetched quickly but the cross-source spatial
+      join exposes the agent''s inability to efficiently construct spatial queries
+      in its DuckDB dialect. This tests tool chaining efficiency when the spatial
+      correlation step requires correct SQL on the first or second attempt.'
+    evidence_run_id: 32ec1d1d-74bd-4068-8760-edf731fb7939
+    proposed_at: '2026-08-03T18:35:36.663972+00:00'

@@ -1,0 +1,84 @@
+[project]
+name = "fangorn-integration-tests"
+version = "0.0.0"
+description = "Integration tests for Fangorn platform - requires running services"
+requires-python = ">=3.13"
+license = { text = "MIT" }
+
+# These tests are not a library - they're test-only
+dependencies = [
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "pytest-timeout>=2.4.0",
+    # Match the runtime services' pins so test code and prod code share
+    # the same network library; loose pins here have caused
+    # test-only failures from httpx/mcp drift.
+    "httpx==0.29.0",
+    "mcp[cli]==1.30.0",
+    # components/roots/ogc/test_live_wfs_protocol.py drives the WFS client
+    # classes in process against a live external GeoServer, which is the one
+    # place a version-specific spelling is really rejected. It is the only file
+    # here importing Roots (the OGC server in fangorn-roots-geospatial, and the roots
+    # contracts), so both are declared rather than relying on the shared
+    # workspace venv happening to have them.
+    "fangorn-roots-core",
+    "fangorn-roots-geospatial",
+]
+
+[tool.uv.sources]
+fangorn-roots-core = { workspace = true }
+fangorn-roots-geospatial = { workspace = true }
+
+[build-system]
+requires = ["setuptools >= 70.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = [
+    "canary",
+    "components",
+    "capabilities",
+]
+python_files = ["test_*.py"]
+addopts = "--import-mode=importlib --strict-markers --timeout=120"
+asyncio_mode = "auto"
+# An xfail that starts passing must turn the run red — non-strict xfail
+# swallows both failures and unexpected passes, so a suite of them stops
+# gating without looking disabled. Explicit strict=False is banned; see
+# the selection-completeness guard in components/infrastructure/.
+xfail_strict = true
+markers = [
+    # Test categories
+    "canary: Fast health checks, no auth required. Must pass before other tests.",
+    "component: Single-service tests with authentication.",
+    "capability: Cross-service workflow tests.",
+    "static: Static repo checks (helm template, CI wiring) — no cluster, no auth. Run by unit-tests:integration-static.",
+    "llm: Tests requiring AWS credentials for Bedrock LLM calls.",
+    "failure_mode: Tests that explicitly verify error handling and edge cases.",
+    # Test properties
+    "slow: marks tests as slow running (> 30s)",
+    "destructive: tests that modify shared state (use with caution)",
+    "nightly: Long-running checks run only by the CAPABILITY_SOAK=1 pipeline on integ.",
+    # Service requirements (auto-skip if unavailable)
+    "requires_xylem: requires Xylem service",
+    "requires_warden: requires Warden service",
+    "requires_entmoot: requires Entmoot service",
+    "requires_keycloak: requires Keycloak",
+    "requires_postgres: requires PostgreSQL",
+    "requires_esri: requires ESRI MCP servers",
+    "requires_ogc: requires OGC MCP servers",
+]
+# Suppress warnings from MCP client library's streamablehttp_client not properly
+# cleaning up httpx Response async iterators. This is an upstream issue in the
+# mcp package (tested with v1.23.1).
+filterwarnings = [
+    "ignore:coroutine method 'aclose' of 'AsyncResponseStream.__aiter__' was never awaited:RuntimeWarning",
+    "ignore:coroutine method 'aclose' of 'BoundAsyncStream.__aiter__' was never awaited:RuntimeWarning",
+    "ignore:coroutine method 'aclose' of 'Response.aiter_raw' was never awaited:RuntimeWarning",
+    "ignore:coroutine method 'aclose' of 'Response.aiter_bytes' was never awaited:RuntimeWarning",
+    "ignore::pytest.PytestUnraisableExceptionWarning",
+]

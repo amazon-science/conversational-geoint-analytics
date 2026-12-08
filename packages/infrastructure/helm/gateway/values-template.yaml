@@ -1,0 +1,32 @@
+# Gateway values for a scaffolded environment — the maintained starting point.
+#
+# `make new-env` copies this to values-<env>.yaml. Deliberately minimal and
+# environment-NEUTRAL: the deploy script resolves an environment's hostname,
+# certificate, load-balancer placement and edge ACL from the `edge:` block of
+# config/deployments/<env>.yaml, and everything else here is a platform default
+# rather than one environment's choice.
+#
+# Absent on purpose:
+#   loadBalancerSourceRanges — owned by edge.sourceRanges in
+#     config/deployments/<env>.yaml. A values file is copyable between
+#     environments; an edge network ACL must never be.
+#   roots.<type>.servers     — add an entry ONLY for a server this environment's
+#     clusters/<env>/values.yaml actually deploys. A route with no Service behind
+#     it returns 500 while the load balancer and its target group report healthy.
+#
+# Set when this environment terminates TLS (must match edge.tls in the deployment
+# config), so a `helm upgrade` run outside helm-deploy-gateway.sh cannot fall back
+# to the chart default (none) and drop the 443 listener:
+#   gateway:
+#     tlsTermination: nlb
+
+envoyProxy:
+  replicas: 2
+
+envoyService:
+  # LoadBalancer is what puts a network load balancer in front of the cluster.
+  # The chart default, ClusterIP, leaves an AWS environment with no ingress at
+  # all. (Local k3s uses LoadBalancer too: values-local.yaml, through ServiceLB.)
+  type: LoadBalancer
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing

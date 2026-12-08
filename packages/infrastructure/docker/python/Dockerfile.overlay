@@ -1,0 +1,26 @@
+# check=skip=InvalidDefaultArgInFrom
+# Rebuild fangorn-python offline on the shipped image; run through
+# scripts/rebuild-from-bundle.sh. See docs/deployment/build-from-source.md.
+ARG BASE_IMAGE
+# checkov:skip=CKV_DOCKER_2:the shipped image's HEALTHCHECK is inherited
+FROM ${BASE_IMAGE}
+ARG BASE_IMAGE
+ARG SHIPPED_STAMP=
+
+USER root
+# pip comes from the interpreter's own bundled wheel, offline, installs the
+# wheels the check built, and leaves the image again in the same layer.
+RUN --mount=type=bind,target=/tmp/overlay \
+    /app/.venv/bin/python -m ensurepip \
+    && /app/.venv/bin/python /tmp/overlay/packages/infrastructure/docker/python/overlay_source.py \
+    /tmp/overlay "${SHIPPED_STAMP}" \
+    && /app/.venv/bin/python -m pip uninstall -y pip
+
+# The prod build's check that every DuckDB extension the pool loads still loads.
+RUN /app/.venv/bin/python -c "import duckdb, fangorn.heartwood.duckdb.extensions; \
+ext = fangorn.heartwood.duckdb.extensions; \
+con = duckdb.connect(config=ext.extension_connect_config()); \
+[con.load_extension(e) for e in ext.DEFAULT_EXTENSIONS]"
+USER fangorn
+
+LABEL org.opencontainers.image.base.name="${BASE_IMAGE}"

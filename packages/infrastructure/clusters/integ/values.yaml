@@ -1,0 +1,373 @@
+# Integ environment overrides — static config not sourced from SSM.
+#
+# Applied as a Helm values overlay by .helm-deploy-fangorn:
+#   helm upgrade fangorn ... -f /tmp/values.yaml -f clusters/integ/values.yaml
+#
+# values.yaml.tpl provides SSM-derived config (Cognito, DB, ECR repos, etc.).
+# This file provides environment-specific static config that has no SSM source:
+# MCP server definitions, observability.
+
+# =============================================================================
+# Deployment profile — opt back in to the heavy subsystems.
+# config/components.yaml defaults these OFF; integ runs the MLOps and streaming
+# suites, so it needs them on. This overlay is passed to helm AFTER that file.
+# =============================================================================
+features:
+  mlops: {enabled: true}
+  streaming: {enabled: true}
+
+# =============================================================================
+# Karpenter — NodePools managed by the fangorn chart
+# consolidateAfter raised to 15m to avoid disrupting CI test runs
+# =============================================================================
+karpenter:
+  enabled: true
+  nodePools:
+    memory-optimized:
+      enabled: true
+      limits: {}
+      disruption:
+        consolidationPolicy: WhenEmptyOrUnderutilized
+        consolidateAfter: "15m"
+        budgets:
+          - nodes: "10%"
+
+# =============================================================================
+# High Availability — integ runs CI and load tests; services must survive
+# node consolidation without downtime.
+# =============================================================================
+global:
+  replicaCount: 3
+
+# =============================================================================
+# CORS and Auth URLs — integ has a custom domain via Route53
+# =============================================================================
+cors:
+  externalOrigin: "https://fangorn-integ.example.com"
+  allowAll: false
+
+ui:
+  env:
+    BETTER_AUTH_URL: "https://fangorn-integ.example.com"
+    NEXT_PUBLIC_APP_URL: "https://fangorn-integ.example.com"
+    BETTER_AUTH_TRUSTED_ORIGINS: "https://fangorn-integ.example.com"
+    # Test-seed is the E2E suite's only session strategy — the mainline
+    # verify:ui-e2e job needs this endpoint live. JWT_SECRET and the Warden
+    # service client come from the SSM-derived values.yaml.tpl.
+    ENABLE_TEST_SEED: "true"
+    # TEST_SEED_SECRET comes from fangorn-test-seed-secret (envFromSecrets
+    # below), projected by platform-test-seed-secrets.yaml from the CDK secret.
+  # As in review, the UI's Warden service client is the CI admin test client:
+  # Warden admits only the UI's client to its identity store, and the
+  # integration suite stands in for the UI with that same client. This overlay
+  # REPLACES the envFromSecrets list from values.yaml.tpl (Helm does not merge
+  # lists), so the tpl's other entries are re-listed.
+  envFromSecrets:
+    - name: JWT_SECRET
+      secretName: fangorn-auth-secrets
+      key: JWT_SECRET
+    - name: COGNITO_CLIENT_SECRET
+      secretName: fangorn-auth-secrets
+      key: COGNITO_CLIENT_SECRET
+    - name: KEYCLOAK_CLIENT_SECRET
+      secretName: fangorn-auth-secrets
+      key: COGNITO_CLIENT_SECRET
+    - name: WARDEN_SERVICE_CLIENT_ID
+      secretName: fangorn-test-client-secrets
+      key: admin_client_id
+    - name: WARDEN_SERVICE_CLIENT_SECRET
+      secretName: fangorn-test-client-secrets
+      key: admin_client_secret
+    - name: TEST_SEED_SECRET
+      secretName: fangorn-test-seed-secret
+      key: TEST_SEED_SECRET
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+# =============================================================================
+# Resource overrides — integ runs heavier workloads than chart defaults.
+#
+# On EKS we set requests=limits to prevent the overcommit cascade documented
+# in #437: pods schedule by request, consume by limit, and a busy node
+# CPU-throttles all co-tenants — including unrelated services — back into
+# liveness-probe failure. Local k3s keeps the smaller defaults (single host,
+# different sizing constraints).
+# =============================================================================
+entmoot:
+  # Autoscale the agent-orchestration hot path under mainline's concurrent
+  # verify load, matching the review overlay. Rendered only where
+  # autoscaling.enabled (integ/review overlays), never local.
+  #
+  # Keep cpu request==limit==2000m: a CPU HPA measures utilization against the
+  # REQUEST, so a low request (500m) + 70% target would hair-trigger scale-out
+  # at ~350m sustained — premature replica churn under light load, which fights
+  # the "stabilize integ" goal. request==limit==2000m makes the 70% target
+  # scale at ~1.4 cores (real load). Memory is likewise request==limit
+  # (Guaranteed) since a memory burst can't scale out.
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  resources:
+    requests:
+      cpu: "2000m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "1Gi"
+
+entmootWorker:
+  resources:
+    requests:
+      cpu: "3000m"
+      memory: "3Gi"
+    limits:
+      cpu: "3000m"
+      memory: "3Gi"
+
+warden:
+  resources:
+    requests:
+      cpu: "4"
+      memory: "2Gi"
+    limits:
+      cpu: "4"
+      memory: "2Gi"
+  env:
+    WARDEN_DB_POOL_SIZE: "15"
+  # Autoscale the auth chokepoint for concurrent integration suites. integ
+  # already sized warden to 4 CPU / 3 replicas; this adds scale-out headroom
+  # under mainline's concurrent verify load and scales back when idle. Rendered
+  # only where autoscaling.enabled (integ/review overlays), never local.
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 8
+    targetCPUUtilizationPercentage: 70
+  # Vend service tokens via Kubernetes TokenReview so the script scheduler +
+  # worker authenticate with their projected ServiceAccount tokens (no IdP
+  # client secret). Provider-agnostic — works identically under Cognito here
+  # and Keycloak locally, because the flow never calls the IdP. Grants Warden's
+  # SA the system:auth-delegator ClusterRole (warden-rbac.yaml).
+  serviceToken:
+    enabled: true
+    # Same constraint as review: Pod Identity vends credentials per
+    # (namespace, service account) association, and only fangorn-platform has
+    # one — a worker on its own account would get no credentials, so every
+    # Bedrock call fails with NoCredentialsError. Run it on the account that has
+    # an association until the dedicated one gets its own; the allowlist must match.
+    workerServiceAccountName: fangorn-platform
+    allowedAccounts:
+      - system:serviceaccount:fangorn-platform:fangorn-platform
+      - system:serviceaccount:fangorn-platform:fangorn-script-scheduler
+    accountScopes:
+      system:serviceaccount:fangorn-platform:fangorn-platform:
+        - worker:execute
+
+# Run the script scheduler in integ so the scheduled-execution capability test
+# (capabilities/aspen, capability+llm CI slice) exercises a deployed scheduler
+# end-to-end instead of silently asserting against an absent CronJob.
+scriptScheduler:
+  enabled: true
+
+xylem:
+  nodeSelector:
+    karpenter.sh/nodepool: memory-optimized
+  workers: 2
+  env:
+    XYLEM_DUCKDB_POOL_SIZE: "6"
+    XYLEM_DUCKDB_MEMORY_LIMIT_GB: "2"
+    XYLEM_DUCKDB_THREAD_LIMIT: "2"
+  resources:
+    requests:
+      cpu: "16"
+      memory: "40Gi"
+    limits:
+      cpu: "16"
+      memory: "40Gi"
+
+valkey:
+  mode: aws
+
+mlops:
+  enabled: true
+  mlflow:
+    database:
+      # Integ's MLflow store is durable: it holds the scheduled eval sweep's run
+      # history (packages/tests/eval/harness/README.md), so the schema wipe stays
+      # off. Integ only runs mainline, so a newer Alembic head than the image
+      # appears only when an MLflow bump is reverted; db-upgrade then dead-loops
+      # and the deploy times out. Roll MLflow forward rather than wiping. The S3
+      # eval-history bucket remains the long-term record either way.
+      resetOnMigrationConflict: false
+    resources:
+      requests:
+        cpu: "1000m"
+        memory: "2Gi"
+      limits:
+        cpu: "1000m"
+        memory: "2Gi"
+
+# =============================================================================
+# Observability
+# =============================================================================
+observability:
+  enabled: true
+  otelEndpoint: "http://otel-collector.fangorn-observability.svc.cluster.local:4317"
+
+# =============================================================================
+# Roots MCP Servers — external integrations
+# =============================================================================
+roots:
+  esri:
+    servers:
+      - name: roots-geospatial-esri-1
+        displayName: "ESRI Server 1"
+        routePath: esri-1
+        env:
+          ROOTS_ESRI_SERVER_NAME: roots-geospatial-esri-1
+          # See clusters/review/values.yaml for why service_urls bypasses
+          # the directory crawl. Same upstream, same gating problem.
+          ROOTS_ESRI_SERVICES_ENDPOINT: https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/
+          ROOTS_ESRI_SERVICE_URLS: >-
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/USGS_Seismic_Data_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/USA_Wildfires_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/Active_Hurricanes_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/Recent_Hurricanes_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/ASAM_events_V1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/NWS_Watches_Warnings_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/Air_Quality_PM25_Latest_Results/FeatureServer
+          ROOTS_ESRI_TRANSPORT: streamable-http
+          ROOTS_ESRI_HOST: "0.0.0.0"
+          OTEL_SERVICE_NAME: roots-esri-1
+
+      - name: roots-geospatial-esri-2
+        displayName: "ESRI Server 2"
+        routePath: esri-2
+        env:
+          ROOTS_ESRI_SERVER_NAME: roots-geospatial-esri-2
+          ROOTS_ESRI_SERVICES_ENDPOINT: https://mapservices.weather.noaa.gov/vector/rest/services/
+          ROOTS_ESRI_TRANSPORT: streamable-http
+          ROOTS_ESRI_HOST: "0.0.0.0"
+          OTEL_SERVICE_NAME: roots-esri-2
+
+  ogc:
+    servers:
+      - name: roots-geospatial-ogc-usgs
+        displayName: "USGS National Map (Transportation)"
+        routePath: ogc-usgs
+        waitTimeout: 120
+        env:
+          ROOTS_OGC_SERVER_NAME: roots-geospatial-ogc-usgs
+          # 2026-06-26: the USGS govunits WFS (.../govunits/MapServer/WFSServer)
+          # began returning HTTP 400 — a per-MapServer breakage, NOT a host
+          # outage. Other services on the same host are healthy, so we stay on
+          # USGS National Map and use the transportation service (8 US layers:
+          # Interstate, US_Route, Railroad, ...). Restore govunits when it
+          # recovers. See docs/investigations/2026-06-26-usgs-wfs-outage.md
+          ROOTS_OGC_WFS_URL: https://carto-wfs.nationalmap.gov/arcgis/services/transportation/MapServer/WFSServer
+          ROOTS_OGC_TRANSPORT: streamable-http
+          ROOTS_OGC_HOST: "0.0.0.0"
+          OTEL_SERVICE_NAME: roots-ogc-usgs
+
+      - name: roots-geospatial-ogc-noaa
+        displayName: "NOAA Weather Hazards"
+        routePath: ogc-noaa
+        waitTimeout: 120
+        env:
+          ROOTS_OGC_SERVER_NAME: roots-geospatial-ogc-noaa
+          ROOTS_OGC_WFS_URL: https://opengeo.ncep.noaa.gov/geoserver/wwa/hazards/wfs
+          # Akamai caches NOAA's pages ~2 min; read past it (see roots/ogc README)
+          ROOTS_OGC_WFS_BYPASS_CDN_CACHE: "true"
+          ROOTS_OGC_TRANSPORT: streamable-http
+          ROOTS_OGC_HOST: "0.0.0.0"
+          OTEL_SERVICE_NAME: roots-ogc-noaa
+        # 1Gi, not the 512Mi OGC default: NOAA hazard polygons are dense
+        # (~3M vertices / 60 MB GeoJSON per 1,000 features); 512Mi OOMs under
+        # concurrent whole-world queries. Requests = limits.
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "250m"
+
+  analytics:
+    servers:
+      - name: roots-platform-analytics
+        displayName: "Analytics"
+        routePath: analytics
+        port: 8000
+        waitTimeout: 30
+        nodeSelector:
+          karpenter.sh/nodepool: memory-optimized
+        env:
+          ROOTS_ANALYTICS_SERVER_NAME: roots-platform-analytics
+          ROOTS_ANALYTICS_HOST: "0.0.0.0"
+          ROOTS_ANALYTICS_PORT: "8000"
+          ROOTS_ANALYTICS_S3_PREFIX: xylem
+          ROOTS_ANALYTICS_DUCKDB_POOL_SIZE: "3"
+          ROOTS_ANALYTICS_DUCKDB_MEMORY_LIMIT_GB: "16"
+          ROOTS_ANALYTICS_DUCKDB_THREAD_LIMIT: "6"
+          OTEL_SERVICE_NAME: roots-platform-analytics
+        resources:
+          requests:
+            memory: "72Gi"
+            cpu: "12"
+          limits:
+            memory: "72Gi"
+            cpu: "12"
+
+  textAnalysis:
+    servers:
+      - name: roots-text-documents
+        displayName: "Text Analysis"
+        routePath: text-analysis
+        port: 8000
+        waitTimeout: 60
+        env:
+          ROOTS_TEXT_ANALYSIS_SERVER_NAME: roots-text-documents
+          ROOTS_TEXT_ANALYSIS_HOST: "0.0.0.0"
+          ROOTS_TEXT_ANALYSIS_PORT: "8000"
+          ROOTS_TEXT_ANALYSIS_S3_PREFIX: xylem
+          OTEL_SERVICE_NAME: roots-text-documents
+
+  stac:
+    servers:
+      - name: roots-geospatial-stac
+        displayName: "STAC Catalog (Earth Search)"
+        routePath: stac
+        port: 8000
+        waitTimeout: 60
+        env:
+          ROOTS_STAC_SERVER_NAME: roots-geospatial-stac
+          ROOTS_STAC_HOST: "0.0.0.0"
+          ROOTS_STAC_PORT: "8000"
+          ROOTS_STAC_S3_PREFIX: xylem
+          ROOTS_STAC_CATALOG_URL: "https://earth-search.aws.element84.com/v1"
+          OTEL_SERVICE_NAME: roots-geospatial-stac
+
+  openapi:
+    servers:
+      - name: roots-connectors-openapi
+        displayName: "Petstore (OpenAPI demo)"
+        routePath: openapi
+        port: 8000
+        waitTimeout: 60
+        env:
+          ROOTS_OPENAPI_SERVER_NAME: roots-connectors-openapi
+          ROOTS_OPENAPI_HOST: "0.0.0.0"
+          ROOTS_OPENAPI_PORT: "8000"
+          ROOTS_OPENAPI_S3_PREFIX: xylem
+          ROOTS_OPENAPI_SPEC_URL: "https://petstore3.swagger.io/api/v3/openapi.json"
+          ROOTS_OPENAPI_BASE_URL_OVERRIDE: "https://petstore3.swagger.io/api/v3"
+          ROOTS_OPENAPI_AUTH_TYPE: "none"
+          ROOTS_OPENAPI_INCLUDE_METHODS: "get"
+          OTEL_SERVICE_NAME: roots-connectors-openapi

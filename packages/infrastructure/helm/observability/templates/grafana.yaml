@@ -1,0 +1,200 @@
+{{/*
+Grafana: ONE `grafana.integreatly.org/v1beta1` Grafana CR named `grafana` plus
+one GrafanaDatasource CR per datasource, reconciled by the Grafana Operator
+(install-operators.sh, both modes). The operator names what it creates after the
+CR: Deployment grafana-deployment, Service grafana-service (port 3000), ConfigMap
+grafana-ini, and the generated admin login in Secret grafana-admin-credentials
+(keys GF_SECURITY_ADMIN_USER / GF_SECURITY_ADMIN_PASSWORD). The gateway chart's
+/grafana HTTPRoute targets grafana-service, so renaming the CR breaks the route.
+
+Stateless: no PVC. The operator mounts emptyDirs for the data, log and
+tmp paths, so a restarted Grafana starts with no datasources. The operator does not
+watch the pod; it re-applies each GrafanaDatasource through Grafana's API on the
+CR's resyncPeriod (grafana.datasourceResyncPeriod), which therefore bounds how
+long a restarted Grafana runs without them.
+
+The ServiceAccount is the namespace's `default` one. It has no Pod Identity
+association, so the X-Ray and CloudWatch datasources (authType default) resolve
+AWS credentials through the default credential chain.
+
+Plugins: no GrafanaDatasource lists spec.plugins, so the operator never installs
+one. The X-Ray datasource's plugin (grafana-x-ray-datasource) is not in the image
+and nothing installs it.
+
+A datasource change needs no checksum annotation: the operator updates the
+datasource in Grafana in place when its CR changes.
+*/}}
+{{- if .Values.grafana.enabled }}
+{{- if not (.Capabilities.APIVersions.Has "grafana.integreatly.org/v1beta1") }}
+{{- fail "Grafana is a grafana.integreatly.org/v1beta1 Grafana CR, and this cluster does not serve that API: install the Grafana Operator first (install-operators.sh). helm template needs --api-versions grafana.integreatly.org/v1beta1." }}
+{{- end }}
+apiVersion: grafana.integreatly.org/v1beta1
+kind: Grafana
+metadata:
+  name: grafana
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: grafana
+    # What every GrafanaDatasource's instanceSelector matches.
+    dashboards: grafana
+spec:
+  # A full image ref: the operator runs it as-is (mirror registry included).
+  version: {{ include "observability.thirdPartyImage" (dict "root" . "registry" (.Values.grafana.image.registry | default "") "image" (required "grafana.image.repository is required" .Values.grafana.image.repository) "tag" (required "grafana.image.tag is required" .Values.grafana.image.tag)) | quote }}
+  config:
+    # Grafana updates its bundled plugins (tempo among them) from grafana.com on
+    # every start by replacing them under /usr/share/grafana — read-only in the
+    # operator's pod, so the update fails after unloading the old copy and the
+    # Tempo datasource loses its plugin. Keep the image's bundled versions; a
+    # Grafana image bump moves them. Plugins the image lacks still install into
+    # the data emptyDir.
+    plugins:
+      preinstall_auto_update: "false"
+    {{- if .Values.grafana.extAuth.enabled }}
+    # Envoy runs Warden ext_authz in front of /grafana and injects the caller as
+    # X-WEBAUTH-USER; Grafana trusts it and signs the user up on first sight.
+    auth.anonymous:
+      enabled: "false"
+    auth.proxy:
+      enabled: "true"
+      header_name: X-WEBAUTH-USER
+      auto_sign_up: "true"
+    security:
+      allow_embedding: "true"
+    server:
+      root_url: "%(protocol)s://%(domain)s/grafana/"
+      serve_from_sub_path: "true"
+    {{- else }}
+    auth.anonymous:
+      enabled: "true"
+      org_role: Viewer
+    {{- end }}
+  deployment:
+    spec:
+      replicas: 1
+      template:
+        spec:
+          serviceAccountName: default
+          {{- /* Pod settings (global.*), merged by the operator into its Deployment. */}}
+          {{- with .Values.global.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with include "observability.extraVolumes" . }}
+          volumes:
+            {{- . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: grafana
+              imagePullPolicy: {{ .Values.grafana.image.pullPolicy }}
+              {{- with include "observability.extraEnv" . }}
+              env:
+                {{- . | nindent 16 }}
+              {{- end }}
+              {{- with include "observability.extraVolumeMounts" . }}
+              volumeMounts:
+                {{- . | nindent 16 }}
+              {{- end }}
+              resources:
+                {{- toYaml .Values.grafana.resources | nindent 16 }}
+              livenessProbe:
+                httpGet:
+                  path: /api/health
+                  port: grafana-http
+                initialDelaySeconds: 60
+                periodSeconds: 30
+                failureThreshold: 3
+              readinessProbe:
+                httpGet:
+                  path: /api/health
+                  port: grafana-http
+                initialDelaySeconds: 10
+                periodSeconds: 10
+                failureThreshold: 5
+{{- if .Values.tempo.enabled }}
+---
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDatasource
+metadata:
+  name: tempo
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: grafana
+spec:
+  instanceSelector:
+    matchLabels:
+      dashboards: grafana
+  resyncPeriod: {{ required "grafana.datasourceResyncPeriod is required" .Values.grafana.datasourceResyncPeriod | quote }}
+  datasource:
+    name: Tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    isDefault: true
+    editable: false
+{{- end }}
+{{- if eq .Values.track "aws" }}
+---
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDatasource
+metadata:
+  name: x-ray
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: grafana
+spec:
+  instanceSelector:
+    matchLabels:
+      dashboards: grafana
+  resyncPeriod: {{ required "grafana.datasourceResyncPeriod is required" .Values.grafana.datasourceResyncPeriod | quote }}
+  datasource:
+    name: X-Ray
+    type: grafana-x-ray-datasource
+    access: proxy
+    jsonData:
+      defaultRegion: {{ .Values.aws.region }}
+      authType: default
+    isDefault: {{ not .Values.tempo.enabled }}
+    editable: false
+---
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDatasource
+metadata:
+  name: cloudwatch
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: grafana
+spec:
+  instanceSelector:
+    matchLabels:
+      dashboards: grafana
+  resyncPeriod: {{ required "grafana.datasourceResyncPeriod is required" .Values.grafana.datasourceResyncPeriod | quote }}
+  datasource:
+    name: CloudWatch
+    type: cloudwatch
+    access: proxy
+    jsonData:
+      defaultRegion: {{ .Values.aws.region }}
+      customMetricsNamespaces: "Fangorn/{{ .Values.aws.environment }}"
+    editable: false
+{{- end }}
+---
+# ReferenceGrant: Allow gateway HTTPRoutes to target this namespace's Services
+# (the operator's grafana-service). Always created when grafana is enabled — the
+# gateway chart's observability.enabled flag controls whether the HTTPRoute
+# exists; this grant must be present when it does.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-gateway-to-observability
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: fangorn-gateway
+    - group: gateway.envoyproxy.io
+      kind: SecurityPolicy
+      namespace: fangorn-gateway
+  to:
+    - group: ""
+      kind: Service
+{{- end }}

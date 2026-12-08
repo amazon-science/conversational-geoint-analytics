@@ -1,0 +1,81 @@
+# Default values for the fangorn-data chart
+# Local k3s data services, run by operators (deployed by helm-deploy-data.sh)
+
+global:
+  # Registry prefix: the operand images below are pulled from
+  # <imageRegistry>/<their upstream path> when set (where `install.sh --registry`
+  # pushes them), unless a full reference is set for one.
+  imageRegistry: ""
+  # Registry credentials for every pod in this chart, e.g. [{name: registry-pull}].
+  imagePullSecrets: []
+
+# =============================================================================
+# PostgreSQL (CloudNativePG Cluster)
+# Development database - replaced by Aurora/RDS in production
+# =============================================================================
+postgresql:
+  enabled: true
+  # Name of the postgresql.cnpg.io Cluster — deliberately independent of the
+  # release name. The alias Service (<fullname>-postgresql) selects its primary.
+  clusterName: fangorn-pg
+  # CNPG operand image, a full reference, which wins when set
+  # (helm-deploy-data.sh sets it). Unset, as on a direct `helm install` from a
+  # bundle, it is image.repository at image.tag under global.imageRegistry,
+  # else under image.registry.
+  imageName: ""
+  image:
+    registry: ghcr.io
+    repository: cloudnative-pg/postgresql
+    # A copy of CNPG_POSTGRES_IMAGE_VERSION in operator-versions.env, kept in
+    # step by scripts/sync-derived-versions.py (--check gates CI). Bump there.
+    tag: "17.12-minimal-trixie"
+  auth:
+    username: postgres
+    password: postgres
+    database: fangorn
+  # Per-service passwords for schema isolation
+  servicePasswords:
+    warden: warden_pass
+    xylem: xylem_pass
+    entmoot: entmoot_pass
+  persistence:
+    size: 1Gi
+    storageClass: ""
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+
+# =============================================================================
+# Valkey (valkey-io/valkey-operator ValkeyCluster)
+# Development cache/queue - replaced by ElastiCache Serverless in production
+# =============================================================================
+valkey:
+  enabled: true
+  # Name of the valkey.io ValkeyCluster — independent of the release name, at
+  # most 41 characters (the operator's StatefulSet naming limit). The alias
+  # Service (<fullname>-valkey) selects its pod.
+  clusterName: fangorn-valkey
+  # Server image, a full reference, which wins when set (helm-deploy-data.sh
+  # sets it). Unset, it is imageRepository at imageTag under
+  # global.imageRegistry, else under imageRegistry.
+  image: ""
+  imageRegistry: docker.io
+  imageRepository: valkey/valkey
+  # A copy of VALKEY_VERSION in operator-versions.env, kept in step by
+  # scripts/sync-derived-versions.py (--check gates CI). Bump there.
+  imageTag: "9.2.1-alpine"
+  # The operator's namespace, allowed in by the NetworkPolicy.
+  operatorNamespace: fangorn-infrastructure
+  persistence:
+    size: 1Gi
+  resources:
+    requests:
+      memory: "64Mi"
+      cpu: "50m"
+    limits:
+      memory: "256Mi"
+      cpu: "250m"

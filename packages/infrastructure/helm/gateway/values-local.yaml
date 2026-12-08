@@ -1,0 +1,39 @@
+# Gateway configuration for local k3s development
+# UI runs on port 3000 (Vite dev server) instead of 80 (nginx)
+#
+# NOTE: roots configuration comes from clusters/local/values.yaml
+# which is passed as a second values file in the Makefile
+
+gateway:
+  className: eg
+  port: 3000
+
+# k3s ServiceLB binds LoadBalancer ports directly to the host,
+# eliminating the need for kubectl port-forward
+envoyService:
+  type: LoadBalancer
+  annotations: {}
+
+platform:
+  namespace: fangorn-platform
+  # Note: Local dev uses fangorn-platform namespace
+  # AWS environments use fangorn namespace
+  # Service names don't have prefix in local (no Helm release name prefix)
+  services:
+    xylem:
+      port: 8000
+    entmoot:
+      port: 8020
+    warden:
+      port: 8010
+    ui:
+      port: 3000
+
+# MLOps — enable gateway routes for ML lifecycle UIs
+mlops:
+  enabled: true
+  namespace: fangorn-mlops
+
+# Observability — enable Grafana gateway route
+observability:
+  enabled: true

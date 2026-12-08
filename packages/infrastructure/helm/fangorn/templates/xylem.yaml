@@ -1,0 +1,190 @@
+{{- if .Values.xylem.enabled }}
+{{- $config := .Values.xylem }}
+{{- if hasKey ($config.env | default dict) "XYLEM_S3_PREFIX" }}
+{{- fail "xylem: env must not set XYLEM_S3_PREFIX, the chart renders it from storage.prefix" }}
+{{- end }}
+{{- range ($config.args | default list) }}
+{{- if or (eq (toString .) "--workers") (hasPrefix "--workers=" (toString .)) }}
+{{- fail "xylem: args must not set --workers, the chart sets it from xylem.workers" }}
+{{- end }}
+{{- end }}
+{{- $args := concat ($config.args | default list) (list "--workers" (toString (required "xylem.workers is required" $config.workers))) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fangorn.fullname" . }}-xylem
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: xylem
+spec:
+  {{- /* HPA (config.autoscaling.enabled) owns replicas when set; omit the
+     static field so the two controllers do not thrash the count. */}}
+  {{- if not ($config.autoscaling).enabled }}
+  replicas: {{ $config.replicaCount | default (.Values.global.replicaCount | default 1) }}
+  {{- end }}
+  {{- include "fangorn.deployStrategy" . | nindent 2 }}
+  {{- include "fangorn.minReadySeconds" . | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "fangorn.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: xylem
+  template:
+    metadata:
+      labels:
+        {{- include "fangorn.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: xylem
+      {{- with $config.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with include "fangorn.imagePullSecrets" . }}{{ . | nindent 6 }}{{- end }}
+      # Finish in-flight requests (incl. Iceberg/S3 dataset writes) before exit
+      # when Karpenter consolidation drains the node (#572). Without this, a
+      # POST /datasets landing on a draining xylem pod is SIGKILLed mid-commit →
+      # 500. Configurable; default 90s (the external-op budget).
+      terminationGracePeriodSeconds: {{ $config.terminationGracePeriodSeconds | default 90 }}
+      {{- if .Values.serviceAccount.name }}
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      {{- end }}
+      {{- with $config.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "fangorn.topologySpread" (dict "root" . "component" "xylem" "replicas" ($config.replicaCount | default (.Values.global.replicaCount | default 1))) | nindent 6 }}
+      containers:
+        - name: xylem
+          image: {{ include "fangorn.pythonImage" (dict "root" . "config" $config) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command: {{ toYaml $config.command | nindent 12 }}
+          args: {{ include "fangorn.containerArgs" (dict "root" . "name" "xylem" "command" $config.command "args" $args) | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ $config.port }}
+              protocol: TCP
+          env:
+            {{- range $key, $value := $config.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- /* Warden URL — single source (fangorn.wardenUrl) */}}
+            - name: XYLEM_WARDEN_URL
+              value: {{ include "fangorn.wardenUrl" . | quote }}
+            {{- /* CORS configuration from chart values */}}
+            {{- include "fangorn.corsEnv" . | nindent 12 }}
+            {{- /* Database DSN — passwordless plain config under IAM auth,
+                   from the service-specific secret otherwise */}}
+            {{- include "fangorn.postgresDsnEnv" (dict "root" . "var" "XYLEM_POSTGRES_DSN" "user" "xylem_user" "secretName" .Values.xylem.database.secretName) | nindent 12 }}
+            {{- /* IAM database auth (review/integ) — no-op when disabled.
+                   skipRegion: xylem sets AWS_DEFAULT_REGION via awsEnv below. */}}
+            {{- include "fangorn.dbIamAuthEnv" (dict "root" . "var" "XYLEM_POSTGRES_IAM_AUTH" "skipRegion" true) | nindent 12 }}
+            {{- /* Object storage configuration */}}
+            - name: XYLEM_S3_BUCKET
+              value: {{ .Values.objectStorage.bucket | quote }}
+            {{- /* Where workspace datasets are written — components.yaml
+                 storage.prefix, the same value every roots server checks
+                 against (ROOTS_DATA_PREFIX). Unset renders nothing, so the
+                 code default (heartwood DEFAULT_DATA_PREFIX) applies. */}}
+            {{- with (.Values.storage | default dict).prefix }}
+            - name: XYLEM_S3_PREFIX
+              value: {{ . | quote }}
+            {{- end }}
+            {{- /* Iceberg catalog — reuses the global icebergStorage toggle;
+                   passwordless xylem_user DSN + IAM flag under database.iamAuth */}}
+            {{- include "fangorn.icebergCatalogEnv" (dict "root" . "prefix" "XYLEM_") | nindent 12 }}
+            {{- include "fangorn.awsEnv" (dict "root" .) | nindent 12 }}
+            {{- include "fangorn.duckdbS3Env" (dict "root" . "prefix" "XYLEM_DUCKDB_") | nindent 12 }}
+            {{- include "fangorn.scopedReadEnv" (dict "root" .) | nindent 12 }}
+            {{- include "fangorn.awsCredentialsEnv" (dict "enabled" .Values.objectStorage.useAwsCredentialsSecret "secretName" "aws-credentials") | nindent 12 }}
+            {{- /* OTEL configuration - only if observability is enabled */}}
+            {{- if .Values.observability.enabled }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.observability.otelEndpoint | quote }}
+            {{- end }}
+            {{- /* CA bundle for NPE/custom TLS */}}
+            {{- include "fangorn.caBundleEnv" . | nindent 12 }}
+            {{- with include "fangorn.releaseEnv" . }}{{ . | nindent 12 }}{{- end }}
+            {{- with include "fangorn.extraEnv" . }}{{ . | nindent 12 }}{{- end }}
+          {{- $hotReloadEnabled := and $config.hotReload $config.hotReload.enabled .Values.global.hostSourcePath }}
+          {{- $hasMounts := or $hotReloadEnabled (.Values.global.caBundle).secretName .Values.global.extraVolumeMounts }}
+          {{- if $hasMounts }}
+          volumeMounts:
+            {{- if $hotReloadEnabled }}
+            - name: source-code
+              mountPath: /app/src
+              subPath: src
+              readOnly: true
+            - name: source-code
+              mountPath: /app/packages
+              subPath: packages
+              readOnly: true
+            - name: source-code
+              mountPath: /app/pyproject.toml
+              subPath: pyproject.toml
+              readOnly: true
+            {{- end }}
+            {{- include "fangorn.caBundleVolumeMount" . | nindent 12 }}
+            {{- with include "fangorn.extraVolumeMounts" . }}{{ . | nindent 12 }}{{- end }}
+          {{- end }}
+          # DuckDB pool warmup + Postgres pool init can exceed the
+          # readiness probe window under contention; a startup gate
+          # prevents rolling updates from thrashing while the service
+          # is still wiring itself up. Matches entmoot/warden's shape.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 3
+          {{- include "fangorn.preStopHook" . | nindent 10 }}
+          resources:
+            {{- toYaml $config.resources | nindent 12 }}
+      {{- $hasVolumes := or $hotReloadEnabled (.Values.global.caBundle).secretName .Values.global.extraVolumes }}
+      {{- if $hasVolumes }}
+      volumes:
+        {{- if $hotReloadEnabled }}
+        - name: source-code
+          hostPath:
+            path: {{ .Values.global.hostSourcePath }}
+            type: Directory
+        {{- end }}
+        {{- include "fangorn.caBundleVolume" . | nindent 8 }}
+        {{- with include "fangorn.extraVolumes" . }}{{ . | nindent 8 }}{{- end }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fangorn.fullname" . }}-xylem
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: xylem
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ $config.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "fangorn.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: xylem
+{{- end }}

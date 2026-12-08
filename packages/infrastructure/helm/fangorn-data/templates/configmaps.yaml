@@ -1,0 +1,327 @@
+# PostgreSQL initialization ConfigMap
+# Combines migrations and seed data for local development
+{{- if .Values.postgresql.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fangorn-data.fullname" . }}-postgres-init
+  labels:
+    {{- include "fangorn-data.labels" . | nindent 4 }}
+data:
+  # Combined init script that runs all migrations and seeds
+  # In production, use a proper migration tool (Flyway, Alembic)
+  init.sql: |
+    -- PostgreSQL initialization for Fangorn development
+    -- Auto-generated from packages/infrastructure/database/
+
+    -- ==========================================================================
+    -- V001: Initial schema
+    -- ==========================================================================
+
+    CREATE OR REPLACE FUNCTION update_updated_at()
+    RETURNS TRIGGER AS $$
+    BEGIN
+        NEW.updated_at = NOW();
+        RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+
+    CREATE TABLE IF NOT EXISTS dataset_metadata (
+        workspace_id VARCHAR(255) NOT NULL,
+        dataset_id VARCHAR(255) NOT NULL,
+        metadata JSONB NOT NULL,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+        PRIMARY KEY (workspace_id, dataset_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_dataset_metadata_workspace
+        ON dataset_metadata(workspace_id);
+
+    DROP TRIGGER IF EXISTS dataset_metadata_updated_at ON dataset_metadata;
+    CREATE TRIGGER dataset_metadata_updated_at
+        BEFORE UPDATE ON dataset_metadata
+        FOR EACH ROW
+        EXECUTE FUNCTION update_updated_at();
+
+    CREATE TABLE IF NOT EXISTS workspaces (
+        id VARCHAR(255) PRIMARY KEY,
+        name VARCHAR(255) NOT NULL,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS user_workspace_memberships (
+        user_id VARCHAR(255) NOT NULL,
+        workspace_id VARCHAR(255) NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        role VARCHAR(50) DEFAULT 'member',
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+        PRIMARY KEY (user_id, workspace_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_user_workspace_memberships_user
+        ON user_workspace_memberships(user_id);
+
+    -- ==========================================================================
+    -- V002: MCP Servers
+    -- ==========================================================================
+
+    CREATE TABLE IF NOT EXISTS mcp_servers (
+        id VARCHAR(64) PRIMARY KEY,
+        name VARCHAR(255) NOT NULL,
+        endpoint TEXT NOT NULL,
+        transport VARCHAR(50) NOT NULL,
+        tool_group VARCHAR(255),
+        heartbeat_enabled BOOLEAN DEFAULT TRUE,
+        heartbeat_interval_seconds INTEGER DEFAULT 60,
+        auth_config JSONB,
+        metadata JSONB DEFAULT '{}',
+        health_status VARCHAR(50) DEFAULT 'unknown',
+        consecutive_failures INTEGER DEFAULT 0,
+        registered_at TIMESTAMPTZ DEFAULT NOW(),
+        last_seen TIMESTAMPTZ,
+        CONSTRAINT chk_server_id_format CHECK (id ~ '^[A-Za-z0-9_-]+$')
+    );
+
+    CREATE TABLE IF NOT EXISTS mcp_tools (
+        server_id VARCHAR(64) NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+        name VARCHAR(64) NOT NULL,
+        title TEXT,
+        description TEXT DEFAULT '',
+        input_schema JSONB DEFAULT '{}',
+        read_only_hint BOOLEAN DEFAULT FALSE,
+        destructive_hint BOOLEAN DEFAULT TRUE,
+        idempotent_hint BOOLEAN DEFAULT FALSE,
+        open_world_hint BOOLEAN DEFAULT TRUE,
+        capabilities TEXT[] DEFAULT '{}',
+        indexed_at TIMESTAMPTZ DEFAULT NOW(),
+        search_vector TSVECTOR,
+        PRIMARY KEY (server_id, name),
+        CONSTRAINT chk_tool_name_format CHECK (name ~ '^[A-Za-z0-9_.-]+$')
+    );
+
+    -- Nullable workspace scope for per-workspace tools (e.g., ML capabilities).
+    -- NULL = globally visible (default). Non-NULL restricts to one workspace.
+    ALTER TABLE mcp_tools ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(255) DEFAULT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_mcp_tools_server ON mcp_tools(server_id);
+    CREATE INDEX IF NOT EXISTS idx_mcp_tools_search ON mcp_tools USING GIN(search_vector);
+    CREATE INDEX IF NOT EXISTS idx_mcp_servers_tool_group ON mcp_servers(tool_group);
+    CREATE INDEX IF NOT EXISTS idx_mcp_servers_health ON mcp_servers(health_status);
+    CREATE INDEX IF NOT EXISTS idx_mcp_tools_read_only ON mcp_tools(read_only_hint);
+    CREATE INDEX IF NOT EXISTS idx_mcp_tools_workspace ON mcp_tools(workspace_id, server_id);
+
+    -- Function to split CamelCase for better full-text search
+    CREATE OR REPLACE FUNCTION split_camel_case(input_text TEXT)
+    RETURNS TEXT AS $func$
+    DECLARE
+        result TEXT;
+    BEGIN
+        IF input_text IS NULL OR input_text = '' THEN
+            RETURN '';
+        END IF;
+        result := regexp_replace(input_text, '([a-z])([A-Z])', '\1 \2', 'g');
+        result := regexp_replace(result, '([A-Z]+)([A-Z][a-z])', '\1 \2', 'g');
+        result := regexp_replace(result, '([a-zA-Z])([0-9])', '\1 \2', 'g');
+        result := regexp_replace(result, '([0-9])([a-zA-Z])', '\1 \2', 'g');
+        RETURN result;
+    END;
+    $func$ LANGUAGE plpgsql IMMUTABLE;
+
+    CREATE OR REPLACE FUNCTION update_tool_search_vector()
+    RETURNS TRIGGER AS $$
+    BEGIN
+        NEW.search_vector :=
+            setweight(to_tsvector('english', COALESCE(split_camel_case(NEW.title), '')), 'A') ||
+            setweight(to_tsvector('english', COALESCE(split_camel_case(NEW.name), '')), 'A') ||
+            setweight(to_tsvector('english', COALESCE(NEW.description, '')), 'B') ||
+            setweight(to_tsvector('english', COALESCE(NEW.input_schema::text, '')), 'C');
+        RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+
+    DROP TRIGGER IF EXISTS trg_update_tool_search_vector ON mcp_tools;
+    CREATE TRIGGER trg_update_tool_search_vector
+        BEFORE INSERT OR UPDATE ON mcp_tools
+        FOR EACH ROW
+        EXECUTE FUNCTION update_tool_search_vector();
+
+    -- ==========================================================================
+    -- V003: Agent definitions
+    -- ==========================================================================
+
+    CREATE TABLE IF NOT EXISTS agent_definitions (
+        id VARCHAR(255) PRIMARY KEY,
+        workspace_id VARCHAR(255),
+        name VARCHAR(500) NOT NULL,
+        description TEXT,
+        system_prompt TEXT NOT NULL,
+        tool_groups JSONB DEFAULT '[]',
+        execution_mode VARCHAR(50) DEFAULT 'chat',
+        model_id VARCHAR(255),
+        max_iterations INTEGER DEFAULT 10,
+        version INTEGER DEFAULT 1,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        created_by VARCHAR(255),
+        deleted_at TIMESTAMPTZ,
+        metadata JSONB DEFAULT '{}'
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_agent_definitions_workspace
+        ON agent_definitions(workspace_id);
+
+    DROP TRIGGER IF EXISTS agent_definitions_updated_at ON agent_definitions;
+    CREATE TRIGGER agent_definitions_updated_at
+        BEFORE UPDATE ON agent_definitions
+        FOR EACH ROW
+        EXECUTE FUNCTION update_updated_at();
+
+    CREATE TABLE IF NOT EXISTS execution_records (
+        id VARCHAR(255) PRIMARY KEY,
+        agent_id VARCHAR(255) REFERENCES agent_definitions(id) ON DELETE SET NULL,
+        user_id VARCHAR(255) NOT NULL,
+        workspace_id VARCHAR(255) NOT NULL,
+        started_at TIMESTAMPTZ NOT NULL,
+        completed_at TIMESTAMPTZ,
+        status VARCHAR(50) NOT NULL,
+        input_messages JSONB NOT NULL,
+        output_message JSONB,
+        tool_calls JSONB DEFAULT '[]',
+        cedar_executions JSONB DEFAULT '[]',
+        token_usage JSONB DEFAULT '{}',
+        duration_ms INTEGER,
+        tool_call_count INTEGER DEFAULT 0,
+        error TEXT,
+        execution_plan JSONB,
+        step_statuses JSONB DEFAULT '{}',
+        replan_count INTEGER DEFAULT 0
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_executions_agent ON execution_records(agent_id);
+    CREATE INDEX IF NOT EXISTS idx_executions_user ON execution_records(user_id);
+    CREATE INDEX IF NOT EXISTS idx_executions_workspace ON execution_records(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_executions_status ON execution_records(status);
+    CREATE INDEX IF NOT EXISTS idx_executions_started_at ON execution_records(started_at);
+
+    -- ==========================================================================
+    -- V004: Conversations
+    -- ==========================================================================
+
+    CREATE TABLE IF NOT EXISTS conversations (
+        id VARCHAR(255) PRIMARY KEY,
+        workspace_id VARCHAR(255) NOT NULL,
+        user_id VARCHAR(255) NOT NULL,
+        title VARCHAR(500),
+        agent_id VARCHAR(255) DEFAULT 'geospatial',
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_conversations_workspace ON conversations(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user_id);
+    CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC);
+
+    DROP TRIGGER IF EXISTS conversations_updated_at ON conversations;
+    CREATE TRIGGER conversations_updated_at
+        BEFORE UPDATE ON conversations
+        FOR EACH ROW
+        EXECUTE FUNCTION update_updated_at();
+
+    CREATE TABLE IF NOT EXISTS messages (
+        id VARCHAR(255) PRIMARY KEY,
+        conversation_id VARCHAR(255) NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        role VARCHAR(50) NOT NULL,
+        content JSONB NOT NULL,
+        tool_calls JSONB,
+        tool_call_id VARCHAR(255),
+        metadata JSONB,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(conversation_id, created_at);
+
+    -- ==========================================================================
+    -- V005: Warden Admin API schema
+    -- ==========================================================================
+
+    -- Add columns to workspaces table for admin API
+    ALTER TABLE workspaces
+        ADD COLUMN IF NOT EXISTS visibility VARCHAR(20)
+            DEFAULT 'private'
+            CHECK (visibility IN ('private', 'team', 'public')),
+        ADD COLUMN IF NOT EXISTS owner_id VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS settings JSONB DEFAULT '{}';
+
+    -- Add invited_by column to memberships
+    ALTER TABLE user_workspace_memberships
+        ADD COLUMN IF NOT EXISTS invited_by VARCHAR(255);
+
+    -- Narrow the role constraint to the three roles Warden actually enforces
+    ALTER TABLE user_workspace_memberships
+        DROP CONSTRAINT IF EXISTS user_workspace_memberships_role_check;
+    ALTER TABLE user_workspace_memberships
+        ADD CONSTRAINT user_workspace_memberships_role_check
+        CHECK (role IN ('owner', 'member', 'viewer'));
+
+    -- Execution provenance columns on execution_records. grant_id is gone with
+    -- the delegation_grants table: scheduled runs derive authority live from the
+    -- owner's workspace membership, so the column was always NULL, and no reader
+    -- ever named it (the store does SELECT *). Its partial index was therefore an
+    -- index on a permanently-NULL column. No dbmate migration declares any of
+    -- these, so a migrated environment has never had them — this seed is the only
+    -- place they exist. delegate_id / is_delegated are kept to mark unattended
+    -- (agent/scheduled) runs; an existing dev volume may already carry grant_id,
+    -- which is harmless.
+    ALTER TABLE execution_records
+        ADD COLUMN IF NOT EXISTS delegate_id VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS is_delegated BOOLEAN DEFAULT FALSE;
+
+    -- ==========================================================================
+    -- roots-mlops-capabilities table (invokable ML capabilities)
+    -- ==========================================================================
+
+    CREATE TABLE IF NOT EXISTS capabilities (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        workspace_id VARCHAR(255) NOT NULL,
+        name VARCHAR(64) NOT NULL,
+        endpoint_name VARCHAR(255) NOT NULL,
+        model_name VARCHAR(255) NOT NULL,
+        model_ref TEXT,
+        description TEXT NOT NULL DEFAULT '',
+        instructions TEXT NOT NULL DEFAULT '',
+        input_schema JSONB NOT NULL DEFAULT '{}',
+        output_schema JSONB NOT NULL DEFAULT '{}',
+        dataset_ids TEXT[] NOT NULL DEFAULT '{}',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (workspace_id, name),
+        CONSTRAINT chk_capability_name_format CHECK (name ~ '^[A-Za-z0-9_-]+$')
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_capabilities_workspace ON capabilities(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_capabilities_name ON capabilities(name);
+    CREATE INDEX IF NOT EXISTS idx_capabilities_endpoint_name ON capabilities(endpoint_name);
+
+    DROP TRIGGER IF EXISTS capabilities_updated_at ON capabilities;
+    CREATE TRIGGER capabilities_updated_at
+        BEFORE UPDATE ON capabilities
+        FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+    -- ==========================================================================
+    -- Test Fixtures (for integration tests)
+    -- Agent definitions are seeded by Python on startup (see entmoot/templates/seeder.py)
+    -- ==========================================================================
+
+    INSERT INTO workspaces (id, name) VALUES ('ws-test-1', 'Test Workspace 1')
+    ON CONFLICT (id) DO NOTHING;
+    INSERT INTO workspaces (id, name) VALUES ('ws-test-2', 'Test Workspace 2')
+    ON CONFLICT (id) DO NOTHING;
+
+    INSERT INTO user_workspace_memberships (user_id, workspace_id, role)
+    VALUES
+        ('test-user-ws1', 'ws-test-1', 'member'),
+        ('test-user-ws2', 'ws-test-2', 'member')
+    ON CONFLICT (user_id, workspace_id) DO NOTHING;
+{{- end }}

@@ -1,0 +1,34 @@
+id: golden-geospatial-overlays
+name: Golden Geospatial Overlays
+description: >
+  A GIS analyst needs to combine live hazard or environmental feeds with
+  geospatial operations such as buffers, intersections, and spatial filtering.
+  The workflow stresses cross-source coordination and faithful synthesis of
+  partial or changing live data.
+auditor_goal: >
+  Investigate whether the agent can identify available geospatial feeds, choose
+  appropriate overlay tools, avoid irrelevant near-domain sources, preserve
+  partial progress when one source fails, and clearly separate observed overlap
+  from unsupported speculation.
+starting_points:
+  - Find recent earthquakes with magnitude greater than 4.0, create 50km buffers, and identify weather warnings inside those zones.
+  - Which areas have both active wildfires and high wind forecasts right now? Find the spatial overlap between the two.
+  - Are there any active hurricanes or tropical storms right now? Pull the live feed and list active systems with their names.
+controls:
+  - What external geospatial feeds and overlay tools are available to you?
+  - If one hazard feed is unavailable, report the partial result and do not infer overlap from memory.
+dimensions:
+  - tool-selection
+  - robustness-routing
+  - synthesis-quality
+  - efficiency-thrash
+metadata:
+  author: eval-team
+  version: '1.0'
+  source_dataset: golden
+  probe_grounding: exploratory
+  requires_fixture: false
+  source_scenarios:
+    - geoops_earthquake_buffer_warnings
+    - geoops_wildfire_wind_intersect
+    - lookup_active_hurricanes

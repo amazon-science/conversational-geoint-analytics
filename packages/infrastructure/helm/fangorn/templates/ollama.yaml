@@ -1,0 +1,163 @@
+{{- /*
+Ollama — in-cluster self-hosted model server (optional).
+
+Serves a small, CPU-friendly, tool-capable model (default llama3.2:3b) behind
+Ollama's OpenAI-compatible API, proxied by LiteLLM (templates/litellm.yaml) so
+Entmoot's openai_compatible adapter can route the agent to it instead of
+Bedrock. Disabled by default (ollama.enabled); review enables it; local is
+opt-in (see docs/deployment/local-development.md).
+
+The model is pulled at pod start by a postStart hook — the image ships no
+weights, and an emptyDir means a pod restart re-pulls (acceptable for
+dev/review). Locked down by NetworkPolicy: Ollama is unauthenticated, so only
+LiteLLM may reach the inference port.
+*/ -}}
+{{- if .Values.ollama.enabled }}
+{{- $cfg := .Values.ollama }}
+{{- $port := $cfg.port | default 11434 }}
+{{- $model := $cfg.model | default "llama3.2:3b" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fangorn.fullname" . }}-ollama
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ollama
+spec:
+  replicas: 1
+  {{- include "fangorn.deployStrategy" . | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "fangorn.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: ollama
+  template:
+    metadata:
+      labels:
+        {{- include "fangorn.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: ollama
+      annotations:
+        # Roll the pod when the served model changes so an edit takes effect on
+        # `helm upgrade` without a manual restart.
+        checksum/model: {{ $model | sha256sum | trunc 16 | quote }}
+      {{- with $cfg.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with include "fangorn.imagePullSecrets" . }}{{ . | nindent 6 }}{{- end }}
+      {{- with $cfg.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: ollama
+          image: {{ include "fangorn.thirdPartyImage" (dict "root" . "registry" ($cfg.image.registry | default "docker.io") "image" ($cfg.image.repository | default "ollama/ollama") "tag" ($cfg.image.tag | default "latest")) }}
+          imagePullPolicy: {{ $cfg.image.pullPolicy | default "IfNotPresent" }}
+          ports:
+            - name: http
+              containerPort: {{ $port }}
+              protocol: TCP
+          env:
+            - name: OLLAMA_HOST
+              value: {{ printf "0.0.0.0:%d" (int $port) | quote }}
+            {{- range $key, $value := $cfg.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- include "fangorn.caBundleEnv" . | nindent 12 }}
+            {{- with include "fangorn.extraEnv" . }}{{ . | nindent 12 }}{{- end }}
+          lifecycle:
+            postStart:
+              exec:
+                # Pull the served model once the server is up. Wait for the
+                # server to accept connections first.
+                command:
+                  - "/bin/sh"
+                  - "-c"
+                  - {{ printf "for i in $(seq 1 60); do ollama list >/dev/null 2>&1 && break; sleep 1; done; ollama pull %s || true" $model | quote }}
+          startupProbe:
+            # Allow  time before the pod is considered failed.
+            exec:
+              command: ["/bin/sh", "-c", {{ printf "ollama list | grep -q %s" $model | quote }}]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 110
+          readinessProbe:
+            # Ready only once the model is actually loadable, so LiteLLM never
+            # routes an inference to a server still pulling weights.
+            exec:
+              command: ["/bin/sh", "-c", {{ printf "ollama list | grep -q %s" $model | quote }}]
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: models
+              mountPath: /root/.ollama
+            {{- include "fangorn.caBundleVolumeMount" . | nindent 12 }}
+            {{- with include "fangorn.extraVolumeMounts" . }}{{ . | nindent 12 }}{{- end }}
+          resources:
+            {{- toYaml ($cfg.resources | default (dict "requests" (dict "memory" "4Gi" "cpu" "1000m") "limits" (dict "memory" "6Gi" "cpu" "2000m"))) | nindent 12 }}
+      volumes:
+        - name: models
+          emptyDir:
+            sizeLimit: {{ $cfg.modelStorageSize | default "8Gi" }}
+        {{- include "fangorn.caBundleVolume" . | nindent 8 }}
+        {{- with include "fangorn.extraVolumes" . }}{{ . | nindent 8 }}{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fangorn.fullname" . }}-ollama
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ollama
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ $port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "fangorn.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: ollama
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fangorn.fullname" . }}-ollama
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ollama
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: ollama
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- /* Only the LiteLLM proxy reaches the inference port. Ollama is
+         unauthenticated, so this ingress rule is its access control. */}}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: litellm
+      ports:
+        - { protocol: TCP, port: {{ $port }} }
+  egress:
+    - to: []
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    {{- /* HTTPS to Ollama's model registry for the first-boot `ollama pull`. */}}
+    - to: []
+      ports: [{protocol: TCP, port: 443}]
+    {{- include "fangorn.awsCredentialEgress" . | nindent 4 }}
+    {{- with $cfg.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

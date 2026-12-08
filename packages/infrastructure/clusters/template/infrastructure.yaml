@@ -1,0 +1,146 @@
+# Template environment infrastructure — base resources only.
+#
+# Applied via envsubst so this file is portable across accounts, regions, and
+# partitions:
+#   envsubst < clusters/<env>/infrastructure.yaml | kubectl apply -f -
+#
+# Required env vars: TARGET, AWS_ACCOUNT, AWS_PARTITION
+# (all three are emitted by the generator from the deployment config — you do not set
+# them by hand; `make bootstrap-env` resolves them)
+#
+# Nothing here is owned by the `fangorn` Helm release, so these resources
+# SURVIVE `helm uninstall fangorn`.
+#
+# Contents: StorageClass, namespaces, ServiceAccounts, and the platform
+# NodePool. Operators (Envoy Gateway, cert-manager, KServe, ESO) are
+# installed separately by install-operators.sh.
+---
+# gp3 StorageClass for EKS Auto Mode (PVCs for Valkey, Tempo, etc.)
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+provisioner: ebs.csi.eks.amazonaws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+allowVolumeExpansion: true
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-gateway
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-infrastructure
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-platform
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-mlops
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-observability
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+# ServiceAccount for External Secrets Operator (Pod Identity)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-secrets-sa
+  namespace: fangorn-infrastructure
+---
+# ServiceAccount for External DNS
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-dns
+  namespace: fangorn-infrastructure
+---
+# ServiceAccount for Observability (ADOT collector, canary; Fluent Bit runs under
+# the fangorn-fluent-bit ServiceAccount the Fluent Operator creates and owns)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fangorn-observability
+  namespace: fangorn-observability
+---
+# Platform NodePool — an elastic pool that fully consolidates.
+#
+# `limits` is a safety ceiling on total provisioning, not a warm-floor knob:
+# it caps NEW capacity but never evicts what exists. Raise it if real workload
+# is being starved.
+#
+# The instance-family allowlist is deliberate. Category m+c alone admits premium
+# specialty SKUs — Karpenter once picked an m5zn.6xlarge (high-clock,
+# network-optimized, ~2-3x the $/vCPU of m5a) for a commodity batch. AMD
+# (m5a/m6a/c6a/c7a) is cheapest; Intel (m6i/c6i/c7i) is kept for capacity
+# headroom so scheduling never stalls on too narrow a list. Adjust to the
+# families your region actually offers — a family that does not exist in your
+# region will stall provisioning.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: platform-base
+spec:
+  limits:
+    cpu: "48"
+    memory: 192Gi
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 15m
+    budgets:
+      - nodes: "10%"
+  template:
+    spec:
+      expireAfter: 480h
+      nodeClassRef:
+        group: eks.amazonaws.com
+        kind: NodeClass
+        name: default
+      requirements:
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand"]
+        - key: eks.amazonaws.com/instance-category
+          operator: In
+          values: ["m", "c"]
+        - key: eks.amazonaws.com/instance-generation
+          operator: Gt
+          values: ["4"]
+        # Allow-list COMMODITY general-purpose / compute families only. Without
+        # this, category m+c admits premium specialty SKUs — Karpenter picked an
+        # m5zn.6xlarge (high-clock, network-optimized, ~2-3x the $/vCPU of m5a)
+        # for a commodity batch on review2. AMD (m5a/m6a/c6a/c7a) is cheapest;
+        # Intel (m6i/c6i/c7i) kept for capacity headroom so scheduling never
+        # stalls on a narrow list. Excludes m5zn/m5n/m6in/c6in etc. by omission.
+        - key: eks.amazonaws.com/instance-family
+          operator: In
+          values: ["m5a", "m6a", "m6i", "m7i", "c6a", "c6i", "c7i"]
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+        - key: kubernetes.io/os
+          operator: In
+          values: ["linux"]
+---

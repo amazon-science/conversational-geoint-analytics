@@ -1,0 +1,192 @@
+{{- /*
+LiteLLM — in-cluster OpenAI-compatible proxy (optional).
+
+Fronts the environment's sanctioned model behind the OpenAI chat-completions
+API so Entmoot's openai_compatible adapter can route the agent to it instead
+of Bedrock. Disabled by default (litellm.enabled).
+
+litellm.config is a LiteLLM proxy config.yaml (model_list + litellm_settings),
+mounted from a ConfigMap. The proxy master key and model-backend credentials
+come from litellm.envFromSecret (a Secret reference), not inlined.
+*/ -}}
+{{- if .Values.litellm.enabled }}
+{{- $cfg := .Values.litellm }}
+{{- $port := $cfg.port | default 4000 }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fangorn.fullname" . }}-litellm-config
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: litellm
+data:
+  config.yaml: |
+    {{- /* Operator-supplied LiteLLM proxy config, rendered verbatim. A missing
+         config is a hard error: an empty proxy serves no model. */}}
+    {{- if not $cfg.config }}
+    {{- fail "litellm.enabled is true but litellm.config is empty — supply a LiteLLM proxy config.yaml (model_list + litellm_settings)" }}
+    {{- end }}
+    {{- $cfg.config | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fangorn.fullname" . }}-litellm
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: litellm
+spec:
+  replicas: {{ $cfg.replicaCount | default 1 }}
+  {{- include "fangorn.deployStrategy" . | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "fangorn.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: litellm
+  template:
+    metadata:
+      labels:
+        {{- include "fangorn.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: litellm
+      annotations:
+        # Roll the pods when the proxy config changes so a config edit takes
+        # effect on `helm upgrade` without a manual restart.
+        checksum/config: {{ $cfg.config | sha256sum | trunc 16 | quote }}
+      {{- with $cfg.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with include "fangorn.imagePullSecrets" . }}{{ . | nindent 6 }}{{- end }}
+      {{- with $cfg.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: litellm
+          image: {{ include "fangorn.thirdPartyImage" (dict "root" . "registry" ($cfg.image.registry | default "ghcr.io") "image" ($cfg.image.repository | default "berriai/litellm") "tag" ($cfg.image.tag | default "main-stable")) }}
+          imagePullPolicy: {{ $cfg.image.pullPolicy | default "IfNotPresent" }}
+          args:
+            - "--config"
+            - "/etc/litellm/config.yaml"
+            - "--port"
+            - {{ $port | quote }}
+          ports:
+            - name: http
+              containerPort: {{ $port }}
+              protocol: TCP
+          env:
+            {{- /* Proxy master key + model-backend credentials from a secret.
+                 optional so a keyless local backend (e.g. Ollama) still runs. */}}
+            {{- if ($cfg.envFromSecret).name }}
+            {{- range $cfg.envFromSecret.keys }}
+            - name: {{ .env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $cfg.envFromSecret.name }}
+                  key: {{ .key }}
+                  optional: {{ .optional | default false }}
+            {{- end }}
+            {{- end }}
+            {{- range $key, $value := $cfg.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- /* OTEL configuration - only if observability is enabled */}}
+            {{- if .Values.observability.enabled }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.observability.otelEndpoint | quote }}
+            {{- end }}
+            {{- include "fangorn.caBundleEnv" . | nindent 12 }}
+            {{- with include "fangorn.extraEnv" . }}{{ . | nindent 12 }}{{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/litellm
+              readOnly: true
+            {{- include "fangorn.caBundleVolumeMount" . | nindent 12 }}
+            {{- with include "fangorn.extraVolumeMounts" . }}{{ . | nindent 12 }}{{- end }}
+          startupProbe:
+            httpGet:
+              path: /health/liveliness
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /health/liveliness
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health/readiness
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml ($cfg.resources | default (dict "requests" (dict "memory" "1Gi" "cpu" "500m") "limits" (dict "memory" "1Gi" "cpu" "500m"))) | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "fangorn.fullname" . }}-litellm-config
+        {{- include "fangorn.caBundleVolume" . | nindent 8 }}
+        {{- with include "fangorn.extraVolumes" . }}{{ . | nindent 8 }}{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fangorn.fullname" . }}-litellm
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: litellm
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ $port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "fangorn.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: litellm
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fangorn.fullname" . }}-litellm
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: litellm
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: litellm
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- /* Only entmoot + entmoot-worker call the proxy for agent inference. */}}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: entmoot
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: entmoot-worker
+      ports:
+        - { protocol: TCP, port: {{ $port }} }
+  egress:
+    - to: []
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    {{- /* Upstream model backend: HTTPS egress to any host, for a hosted
+         upstream. Does not cover an in-cluster backend on a non-443 port. */}}
+    - to: []
+      ports: [{protocol: TCP, port: 443}]
+    {{- include "fangorn.awsCredentialEgress" . | nindent 4 }}
+    {{- with include "fangorn.otelEgress" . }}
+    {{- . | nindent 4 }}
+    {{- end }}
+    {{- with $cfg.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

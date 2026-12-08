@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "usgs-transportation": {
+      "command": "uv",
+      "args": ["run", "roots-geospatial-ogc"],
+      "env": {
+        "ROOTS_OGC_SERVER_NAME": "roots-geospatial-ogc-usgs",
+        "_comment_wfs_url": "USGS govunits WFS started returning HTTP 400 on 2026-06-26 (per-MapServer breakage, not a host outage). Using the transportation service on the same USGS host (8 US layers). Restore govunits when it recovers. See docs/investigations/2026-06-26-usgs-wfs-outage.md",
+        "ROOTS_OGC_WFS_URL": "https://carto-wfs.nationalmap.gov/arcgis/services/transportation/MapServer/WFSServer",
+        "ROOTS_OGC_WARDEN_URL": "http://localhost:8001",
+        "ROOTS_OGC_S3_BUCKET": "fangorn-local-data",
+        "ROOTS_OGC_TRANSPORT": "stdio"
+      }
+    }
+  }
+}

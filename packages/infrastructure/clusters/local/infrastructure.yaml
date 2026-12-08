@@ -1,0 +1,43 @@
+# Local development infrastructure — namespaces only
+#
+# Operators are installed directly via Helm by the Makefile:
+#   - Envoy Gateway (fangorn-gateway)
+#   - cert-manager (fangorn-infrastructure)
+#   - KServe (fangorn-infrastructure)
+#
+# Deploy: make infrastructure
+# Upgrade: edit packages/infrastructure/operator-versions.env, then make infrastructure
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-gateway
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-infrastructure
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-observability
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fangorn-observability
+  namespace: fangorn-observability
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-mlops
+  labels:
+    app.kubernetes.io/part-of: fangorn

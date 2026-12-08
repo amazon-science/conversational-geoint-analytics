@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 340" role="img" aria-labelledby="f2t f2d">
+<title id="f2t">Median latency: first read of a workspace vs later reads</title>
+<desc id="f2d">Median latency for schema, data and arrow reads. First read 230, 220 and 210 milliseconds; later reads 140, 150 and 140 milliseconds.</desc>
+<style>
+.s{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.tm{fill:#898781}
+.g{stroke:#e1e0d9;stroke-width:1}.b{stroke:#c3c2b7;stroke-width:1}
+.c1{stroke:#2a78d6;fill:#2a78d6}.c2{stroke:#eb6834;fill:#eb6834}
+text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+@media (prefers-color-scheme: dark){
+.s{fill:#1a1a19}.t1{fill:#f0efec}.t2{fill:#c3c2b7}.g{stroke:#2c2c2a}.b{stroke:#383835}
+.c1{stroke:#3987e5;fill:#3987e5}.c2{stroke:#d95926;fill:#d95926}}
+</style>
+<rect class="s" width="720" height="340" rx="8"/>
+<text class="t1" x="56" y="24" font-size="15" font-weight="600">Median latency: first read of a workspace vs later reads (ms)</text>
+<text class="t2" x="56" y="50" font-size="12"><tspan class="c1" stroke="none">■</tspan> First read (includes AssumeRole)    <tspan class="c2" stroke="none">■</tspan> Later reads (cached session)</text>
+<line class="b" x1="56" x2="696" y1="292.0" y2="292.0"/>
+<text class="tm" x="48" y="296.0" font-size="11" text-anchor="end">0</text>
+<line class="g" x1="56" x2="696" y1="248.8" y2="248.8"/>
+<text class="tm" x="48" y="252.8" font-size="11" text-anchor="end">50</text>
+<line class="g" x1="56" x2="696" y1="205.6" y2="205.6"/>
+<text class="tm" x="48" y="209.6" font-size="11" text-anchor="end">100</text>
+<line class="g" x1="56" x2="696" y1="162.4" y2="162.4"/>
+<text class="tm" x="48" y="166.4" font-size="11" text-anchor="end">150</text>
+<line class="g" x1="56" x2="696" y1="119.2" y2="119.2"/>
+<text class="tm" x="48" y="123.2" font-size="11" text-anchor="end">200</text>
+<line class="g" x1="56" x2="696" y1="76.0" y2="76.0"/>
+<text class="tm" x="48" y="80.0" font-size="11" text-anchor="end">250</text>
+<path class="c1" stroke="none" d="M105.7,292.0 V97.3 Q105.7,93.3 109.7,93.3 H157.7 Q161.7,93.3 161.7,97.3 V292.0 Z"><title>/schema, first read: p50 230 ms</title></path>
+<text class="t1" x="133.7" y="87.3" font-size="12" text-anchor="middle">230</text>
+<path class="c2" stroke="none" d="M163.7,292.0 V175.0 Q163.7,171.0 167.7,171.0 H215.7 Q219.7,171.0 219.7,175.0 V292.0 Z"><title>/schema, later reads: p50 140 ms</title></path>
+<text class="t1" x="191.7" y="165.0" font-size="12" text-anchor="middle">140</text>
+<text class="t2" x="162.7" y="312" font-size="12" text-anchor="middle">/schema</text>
+<path class="c1" stroke="none" d="M319.0,292.0 V105.9 Q319.0,101.9 323.0,101.9 H371.0 Q375.0,101.9 375.0,105.9 V292.0 Z"><title>/data, first read: p50 220 ms</title></path>
+<text class="t1" x="347.0" y="95.9" font-size="12" text-anchor="middle">220</text>
+<path class="c2" stroke="none" d="M377.0,292.0 V166.4 Q377.0,162.4 381.0,162.4 H429.0 Q433.0,162.4 433.0,166.4 V292.0 Z"><title>/data, later reads: p50 150 ms</title></path>
+<text class="t1" x="405.0" y="156.4" font-size="12" text-anchor="middle">150</text>
+<text class="t2" x="376.0" y="312" font-size="12" text-anchor="middle">/data</text>
+<path class="c1" stroke="none" d="M532.3,292.0 V114.6 Q532.3,110.6 536.3,110.6 H584.3 Q588.3,110.6 588.3,114.6 V292.0 Z"><title>/arrow, first read: p50 210 ms</title></path>
+<text class="t1" x="560.3" y="104.6" font-size="12" text-anchor="middle">210</text>
+<path class="c2" stroke="none" d="M590.3,292.0 V175.0 Q590.3,171.0 594.3,171.0 H642.3 Q646.3,171.0 646.3,175.0 V292.0 Z"><title>/arrow, later reads: p50 140 ms</title></path>
+<text class="t1" x="618.3" y="165.0" font-size="12" text-anchor="middle">140</text>
+<text class="t2" x="589.3" y="312" font-size="12" text-anchor="middle">/arrow</text>
+</svg>

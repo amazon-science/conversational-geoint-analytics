@@ -1,0 +1,37 @@
+# Integ — the long-lived integration environment the test pipeline runs against.
+#
+# Same shape as review.yaml (same `managed-aws` profile, same inherited
+# topology). It differs in exactly two ways, both because integ is a permanent
+# environment rather than an ephemeral one:
+#
+#   1. account/region are PINNED. Review discovers them because the review fleet
+#      spans several accounts; integ is one fixed account, so naming it here means
+#      a deploy run with the wrong credentials fails preflight instead of building
+#      a second integ somewhere else.
+#   2. it has a real hostname and a Route 53 zone, so its `edge` block resolves to
+#      load-balancer-terminated TLS on 443 with an ACM-issued certificate — the
+#      ingress stack + certificate that review (no zone, no TLS) does without.
+#
+# Everything else — Aurora Serverless v2 + RDS Proxy, ElastiCache Serverless,
+# created VPC with endpoints, Cognito, cross-region Bedrock, IAM database auth
+# (derived on for the integ tier) — is inherited, unchanged from how Fangorn ships.
+#
+# SAML federation is NOT here: it stays in aws/cdk.json under `context.integ`
+# (samlMetadataUrl). This schema has no SAML fields, so moving it would
+# silently disable SAML. One field, one home.
+#
+# Pod sizing, replica counts and the MCP server list stay in
+# clusters/integ/values.yaml.
+profile: managed-aws
+environment: integ
+
+account: "123456789012"
+region: us-east-1
+
+# The whole edge. `tls: nlb` is stated rather than inferred from the zone, so the
+# termination point is readable here instead of derived somewhere else.
+edge:
+  tls: nlb
+  hostname: fangorn-integ.example.com
+  hostedZoneId: Z0EXAMPLE0INTEG0ZONE
+  tlsPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06

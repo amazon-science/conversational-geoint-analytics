@@ -1,0 +1,142 @@
+# Valkey - BSD-licensed Redis fork, run by valkey-io/valkey-operator (installed
+# by `make infrastructure`) as a single-shard ValkeyCluster. Cluster mode, like
+# ElastiCache Serverless on AWS: a command or MULTI/EXEC whose keys span hash
+# slots fails with CROSSSLOT here as it does there.
+{{- if .Values.valkey.enabled }}
+{{- $clusterName := required "valkey.clusterName is required" .Values.valkey.clusterName }}
+{{- /*
+  The operator names each node's StatefulSet valkey-<name>-<shard>-<node> and
+  must keep it within 52 characters (the controller-revision-hash label), which
+  with one-digit indexes leaves 41 for the name. It rejects a longer one at
+  admission; failing here says why before anything is applied.
+*/ -}}
+{{- if gt (len $clusterName) 41 }}
+{{- fail (printf "valkey.clusterName %q is %d characters; the valkey-operator allows at most 41" $clusterName (len $clusterName)) }}
+{{- end }}
+---
+apiVersion: valkey.io/v1alpha1
+kind: ValkeyCluster
+metadata:
+  # From values, not the release name, so renaming this chart does not orphan
+  # the data.
+  name: {{ $clusterName }}
+  labels:
+    {{- include "fangorn-data.labels" . | nindent 4 }}
+    app.kubernetes.io/component: valkey
+  annotations:
+    # `make clean` (helm uninstall) keeps the ValkeyCluster and so its PVC —
+    # local data survives a clean + dev. `make clean-all` deletes it explicitly.
+    helm.sh/resource-policy: keep
+spec:
+  shards: 1
+  replicas: 0
+  # Immutable. StatefulSet is the only workload type that takes persistence.
+  workloadType: StatefulSet
+  image: {{ .Values.valkey.image | default (include "fangorn-data.thirdPartyImage" (dict "root" . "registry" (.Values.valkey.imageRegistry | default "") "image" .Values.valkey.imageRepository "tag" (required "valkey.imageTag is required (a copy of VALKEY_VERSION in operator-versions.env)" .Values.valkey.imageTag))) | quote }}
+  {{- with .Values.global.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  persistence:
+    # No storageClassName: it is immutable once set, and leaving it out takes
+    # the cluster default (k3s local-path).
+    size: {{ required "valkey.persistence.size is required" .Values.valkey.persistence.size | quote }}
+  # The redis_exporter sidecar would be a second image to pin and mirror, and
+  # nothing scrapes it locally.
+  exporter:
+    enabled: false
+  # One node on a single-node k3s: a PDB would only block node drains.
+  podDisruptionBudget:
+    mode: Disabled
+  config:
+    appendonly: "yes"
+    appendfsync: everysec
+  # Every client (entmoot's redis-py, the UI) connects as `default` with no
+  # credentials. valkey-operator v0.9 switches `default` off unless the spec
+  # declares it, which leaves every client failing with NOAUTH; declare it
+  # enabled and password-less, as it always ran here. The operator still adds
+  # its own _operator/_replication users.
+  acl:
+    users:
+      - name: default
+        state: Enabled
+        password:
+          type: Any
+        permissions: "+@all ~* &*"
+  resources:
+    {{- toYaml .Values.valkey.resources | nindent 4 }}
+  # The operator owns app.kubernetes.io/component on its pods (valkey-node) and
+  # rejects it here, so the fangorn chart's entmoot-worker and script-scheduler
+  # egress policies (valkey.mode=off) select this label instead.
+  podMetadata:
+    labels:
+      fangorn.io/component: valkey
+---
+# The hostname clusters/local/values.yaml (valkey.url) and every client use,
+# pointed at the operator's pod. A standalone client (entmoot's redis-py) works
+# because the one shard owns every slot; the UI's cluster client
+# discovers the node through it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fangorn-data.fullname" . }}-valkey
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fangorn-data.labels" . | nindent 4 }}
+    app.kubernetes.io/component: valkey
+spec:
+  type: ClusterIP
+  ports:
+    - port: 6379
+      targetPort: 6379
+      protocol: TCP
+      name: valkey
+  selector:
+    valkey.io/cluster: {{ $clusterName }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fangorn-data.fullname" . }}-valkey
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fangorn-data.labels" . | nindent 4 }}
+    app.kubernetes.io/component: valkey
+spec:
+  podSelector:
+    matchLabels:
+      valkey.io/cluster: {{ $clusterName }}
+  # Ingress-only — only the declared clients can talk to valkey.
+  # No egress restriction because k3s's default NetworkPolicy enforcer
+  # (embedded kube-router) applies egress rules *stateless*: a
+  # restrictive egress here would drop the RESPONSE packets valkey
+  # sends back to clients on established TCP connections, silently
+  # breaking every caller. Egress from a purely-responsive server
+  # doesn't add security value; the open egress side is controlled by
+  # the clients' own policies.
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: entmoot
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: entmoot-worker
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: ui
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: script-scheduler
+      ports:
+        - { protocol: TCP, port: 6379 }
+    # The operator, from its namespace, on the client and cluster-bus ports.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ required "valkey.operatorNamespace is required" .Values.valkey.operatorNamespace }}
+      ports:
+        - { protocol: TCP, port: 6379 }
+        - { protocol: TCP, port: 16379 }
+{{- end }}

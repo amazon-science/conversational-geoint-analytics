@@ -1,0 +1,50 @@
+# The exceptions the third-party scan applies to Fangorn's build of the Flink Kubernetes operator, and to no other image.
+# What may go here, and what each entry must carry, is in CONTRIBUTING.md,
+# "Security scan".
+vulnerabilities:
+  - id: CVE-2026-68494
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.15.0
+    statement: &flink-operator-shaded >-
+      Jackson 2.15.0 and Guava 33.4.0 are shaded into the operator's own jar,
+      flink-kubernetes-operator-1.14.0-shaded.jar, so they can't be swapped, and
+      1.16.1, the newest operator, still shades a vulnerable Jackson (2.21.5)
+      and the same Guava. The operator's JSON is its own CRDs and Flink's REST
+      responses inside the cluster, with no polymorphic typing, and it
+      deserializes no Guava collections.
+    expired_at: &flink-operator-shaded-expires 2027-02-04
+  - id: CVE-2026-89425
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.15.0
+    statement: *flink-operator-shaded
+    expired_at: *flink-operator-shaded-expires
+  - id: CVE-2026-54512
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.15.0
+    statement: *flink-operator-shaded
+    expired_at: *flink-operator-shaded-expires
+  - id: CVE-2026-54513
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.15.0
+    statement: *flink-operator-shaded
+    expired_at: *flink-operator-shaded-expires
+  - id: CVE-2026-68497
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.15.0
+    statement: *flink-operator-shaded
+    expired_at: *flink-operator-shaded-expires
+  - id: CVE-2026-91776
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.15.0
+    statement: *flink-operator-shaded
+    expired_at: *flink-operator-shaded-expires
+  - id: CVE-2026-91777
+    purls:
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.15.0
+    statement: *flink-operator-shaded
+    expired_at: *flink-operator-shaded-expires
+  - id: CVE-2026-102554
+    purls:
+      - pkg:maven/com.google.guava/guava@33.4.0-jre
+    statement: *flink-operator-shaded
+    expired_at: *flink-operator-shaded-expires

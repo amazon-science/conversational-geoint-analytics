@@ -1,0 +1,56 @@
+[project]
+name = "fangorn-roots-platform"
+version = "0.0.0"
+description = "Roots Platform domain — the analytics (SQL) and artifacts servers"
+requires-python = ">=3.13"
+license = {text = "MIT"}
+authors = [
+    {name = "Fangorn Team"},
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "fangorn-heartwood[mcp,duckdb]",
+    "geopandas==1.2.0",
+    "httpx==0.29.0",
+    "mcp[cli]==1.30.0",
+    "pandas==3.1.1",
+    "pyarrow==26.0.1",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.3",
+    "pyproj==3.8.0",
+    "fangorn-roots-core",
+    "fangorn-warden",
+]
+
+[build-system]
+requires = ["setuptools >=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["fangorn.roots.platform*"]
+
+[project.scripts]
+roots-platform-analytics = "fangorn.roots.platform.analytics.server:main"
+roots-platform-artifacts = "fangorn.roots.platform.artifacts.server:main"
+
+[tool.uv.sources]
+fangorn-heartwood = {workspace = true}
+fangorn-warden = {workspace = true}
+fangorn-roots-core = {workspace = true}
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"
+markers = [
+    "integration: marks tests as integration tests (may require external services)",
+]

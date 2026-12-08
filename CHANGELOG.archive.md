@@ -1,0 +1,153 @@
+# Changelog
+
+All notable changes to the Fangorn Platform project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+- fix[roots|infra]: SEADS pipeline SA/RBAC fixes, WorkspaceObject test alignment, DatasetRef table_format default to parquet
+- feat[heartwood|xylem|roots]: Multi-format storage foundation — StorageFormat enum, build_read_expr() dispatcher, IcebergStorage strategy pattern, geometry encoding detection, register_output() simplification
+- chore[docs|infra]: Rename glass to web-ui, add SDK/plugin/streaming docs, clean up Makefile targets
+- feat[ui]: SDK migration — @fangorn/core client, @fangorn/plugins operator system, @fangorn/react hooks, full UI migration from legacy API, useEffect elimination, Blender-style outline, command palette
+- fix[ui]: Graceful WebGL2 fallback — detect missing WebGL2 support and show setup hint instead of crashing deck.gl
+- feat[entmoot|roots]: SEADS end-to-end pipeline — CodeExecutor protocol, InProcessCodeExecutor with persistent namespace, train/deploy/predict/cleanup lifecycle, MLflow feature metadata flow, Argo log surfacing, model URI resolution via download API
+- fix[ui|entmoot]: Remove type casts, add retry backoff for artifact content loading, hoist MIME type constant
+- feat[infra]: CDK-managed auth-secrets via AwsCustomResource, integ platform parity with Next.js SSR auth, UI serviceAccountName fix for IRSA/KMS access
+- perf[entmoot|heartwood|infra]: Switch ChatExecutor to IToolGateway for filtered tool discovery, add query timing instrumentation, bump MCP invocation timeout to 180s, fix OTEL endpoint for roots-* pods, tag ESRI/OGC servers with tool_group for visibility control
+- feat[xylem|heartwood|entmoot]: Streaming dataset registration with FillPattern enum, full-text search via PostgreSQL tsvector, hive-partition glob narrowing in DuckDB CTEs, chat job RequestContext fix with worker timeout/dead-letter hardening, OAuth token refresh flow, and dataset-first discovery prompts across all executors
+- fix[ui]: Resolve 62 ESLint warnings — unused vars, setState-in-effect suppressions, react-hooks compiler directives
+- feat[warden|entmoot]: Public workspaces with admin-gated creation, auto-readable workspace IDs in authorize and token exchange, Cognito group-to-role normalization, and full RequestContext identity propagation through Valkey job stream
+- feat[infra]: Adapt CDK, Helm, and cluster config for Next.js SSR UI — confidential Cognito/Keycloak client, KMS token encryption key, Valkey StatefulSet, envFromSecrets in UI template, gateway port fix
+- feat[heartwood|ui]: Wire UIActionEvent and ArtifactEvent from SSE stream to UI handlers — map view, dataset selection, annotations, and artifact rendering now execute in real-time during chat streaming
+- refactor[infra|ui]: Eliminate fangorn-api — workspace-state and file upload moved to Next.js BFF, artifacts served by Xylem, chat by entmoot. Service, Helm deployment, and gateway route removed
+- refactor[ui]: Move workspace-state persistence to Next.js BFF API route with Valkey cache + PG write-through
+- refactor[ui|fangorn-api]: Move chat to entmoot — UI hits entmoot directly, remove agent/chat/generate code from fangorn-api
+- feat[entmoot]: Add ChatExecutor with Strands agent, Valkey event streaming, and worker routing for chat jobs
+- feat[entmoot]: Add chat domain — ChatSession/Message models, PostgresChatStore, REST CRUD + SSE streaming endpoints, Valkey job dispatch
+- feat[entmoot]: Add sorted-set, pub/sub, and IEventStore adapter to ValkeyClient for streaming event operations
+- refactor[heartwood]: Extract streaming event model, buffer, and serialization to heartwood.streaming as shared contract between entmoot and fangorn-api
+- feat[roots:artifacts]: Add artifacts MCP server — five tools for CRUD of document workspace objects (markdown, code, HTML, SVG) with S3 persistence and Xylem gateway registration
+- fix[entmoot|ui]: Restore soft-deleted system templates instead of crashing on PK conflict, guard seeder cleanup against partial failures and hot-reload, and remove UI-side DEFAULT_MODEL_ID
+- test[warden]: Add integration tests for ext-authz, audit log, and delegation grant APIs — 55 tests covering dual-path auth, owner-only audit access, grant lifecycle, scope ceiling, delegated execution, and execution limits
+- feat[warden]: Fail closed on ext_authz membership errors, filter archived workspaces from all store queries, and document Valkey token persistence known issue
+- feat[warden|xylem]: Harden authorization — remove WARDEN_ENFORCE_AUTH bypass, mandate delegation on token exchange, make grant/permission/warden dependencies fail-closed (503), add resource grant checks to expire_dataset, create_pending_dataset, and MCP passthrough tools, thread WardenClient through MCP app
+- feat[warden|xylem]: Add Tier 3 authorization — simplify roles to owner/member/viewer, delegation grant CRUD with execution-count limits, authorization audit log with owner-only query API, batch permission check endpoint, seed baseline role→resource grants, dataset grant enforcement on xylem REST+MCP, cross-workspace dataset resolution via readable_workspace_ids, owner promotion via PATCH, and role-authorization matrix integration tests
+- feat[warden|xylem]: Add resource-level permission enforcement — PostgresPermissionStore with fallback chain, permission CRUD API, resource checks in /authorize, scope annotations on xylem gateway routes, and tool-level permission gating on invoke
+- feat[warden|entmoot|heartwood]: Enforce Tier 1 authorization — role-action gating in /authorize, scope ceiling on token exchange, execution token hardening (aud claim, 4h TTL cap, membership re-validation), ext_authz membership check, MCP fail-closed default, require_scope() client dependency, and worker identity propagation
+- chore[infra]: Bootstrap integ environment — fill cluster config placeholders, add ACM TLS cert to CDK IngressStack, update CI variables, fix PostgreSQL Helm storageClass and port-forward service name, and add integ bootstrap checklist
+- chore[docs]: Rewrite CONTRIBUTING.md, add GitLab board management scripts and /board skill, add .editorconfig and MR/issue templates, scrub classification references, and add rolling upgrades design doc
+- chore[infra|docs]: Add per-service CLAUDE.md for entmoot/warden/xylem, update infrastructure docs, and partition keplr-kafka-connect S3 output by event timestamp
+- feat[entmoot|eval|xylem]: Default LLM temperature to 0.0, add dataset pagination to xylem, workspace dataset ID prompt docs, update integration tests to DatasetRef, and tune xylem Helm resources
+- chore[infra]: Disable Keycloak brute force protection for dev, add kafka-connect throughput tuning, and update fluent-bit to stable tag
+- feat[eval]: Add proactive auth refresh to prevent silent token expiry during long eval sweeps, and document v13-v16 findings including tool paradox, SearchTools spiral, and discovery-execution phase-gate hypothesis
+- feat[heartwood|xylem|roots|entmoot|ui]: Unify tool inputs to DatasetRef model, fix gateway result_summary 200K token overflow with compact metadata summaries, add CRS validation for geospatial tools, redact S3 URIs from UI, and propagate dict-passing pattern to all executor prompts and Cedar SDK
+- feat[infra]: Add multi-tier deployment pipeline (dev/integ/prod) with Kaniko CI, ObservabilityStack, dual-track observability Helm (local vs AWS), environment consolidation from environments/ to clusters/{env}/, git-tag semver versioning, and Cognito auth test support
+- bugbash[infra|entmoot|ui]: Consolidate operator lifecycle into direct Helm installs (local) and single-ECR Flux (AWS), wire dataset artifact metadata through all executors to UI, remove fleet scheduler and MLOps pipeline agents, and harden namespace layout and AWS deployment config
+- feat[warden|infra]: Replace HMAC service tokens with JWT signing and token exchange, add ext_authz endpoint, remove auth proxy primitive, consolidate operator installs into Flux HelmReleases, and simplify MLOps pipeline wiring
+- feat[entmoot|roots]: Add distributed agent execution via Valkey Streams with worker pool, internal agent coordination tools (InvokeAgent, pipeline/agent memory), 6-agent MLOps pipeline, fleet scheduler, and Argo workflow template hardening
+- fix[infra]: Fix Helm boolean `enabled` check for MCP servers — `enabled: false` was silently ignored due to Go template zero-value semantics, disable GDELT by default
+- feat[infra|roots]: Add MLOps platform baseline — deploy MLflow and Argo Workflows behind auth proxy pattern, add roots-mlops (30+ ML lifecycle tools) and roots-kserve MCP servers, wire Envoy Gateway routing with SSE timeout policies, and add full integration test coverage
+- docs: Restructure documentation site into platform/, concepts/, and roadmap/designs/ sections — consolidate Glass UI docs, rewrite local-development for local k3s workflow, and update capabilities to current state
+- fix[security]: Remediate scanner findings — upgrade python-multipart and werkzeug for CVEs, add npm overrides for minimatch and prismjs, harden auth Helm securityContext with capability drops and seccomp, run UI container as non-root, replace Math.random with crypto.randomUUID, and suppress false positives via gitleaks allowlist
+- feat[entmoot|heartwood|roots]: Flatten artifact contract to direct DatasetOutput dict, add query provenance (extent, time window, timestamp) and computed table_name across all Roots servers, shared tool result truncation, and CEDAR loop hardening with wrapup threshold and iteration guards
+- feat[entmoot]: Add CEDAR executor with SDK-style code generation loop, RestrictedPython sandbox, and first eval baselines showing OAI-120b viability at 1/7th sonnet token cost
+- feat[entmoot|roots]: Add dataset inspection tools (PreviewDataset, SummarizeDataset, ProfileDatasetColumn) and seed model×mode template matrix for all preload agents
+- refactor[entmoot|roots]: Rewrite GRAFT and Simple system prompts with operator-dataset mental model, structured tool parameter tables, error-code handling, and strip HTML from ESRI tool descriptions
+- refactor[entmoot]: Replace XML prompting with structured GraftPlan JSON schema and $-ref syntax, remove cedar_enabled for execution_mode enum, add parallel Simple executor, streaming tool progress, and answer quality eval framework
+- feat[xylem|roots]: Add streaming tool invocation SSE endpoint, consolidate Roots dataset persistence into shared helper, and enrich artifacts with column schema metadata
+- chore[infra]: Fix Docker production build missing extras, base64 line-wrap in server registration, SAML-only IdP redirect in auth stack, and update exception hierarchy docs
+- test[ui]: Add Playwright e2e tests for floating panels and GRAFT visualizer with @visual regression tag separation
+- bug[entmoot-graft]: Unify DAG walker with ExecutionContext, fix REASON firebreak failure cascade, add checkpoint persistence, and camelCase frontend serialization
+- bug[all-bugbash]: Fix tool discovery server_id filtering and add structured error handling with LLM guidance
+- docs: Reorganize Entmoot executor documentation into hierarchical structure, fix broken mkdocs navigation, and create missing index files
+- feat[roots:keplr]: Keplr AIS MCP server with vessel tracking, zone activity, and port analytics tools
+- docs[eval]: Phase 4 cross-provider evaluation — OpenAI OSS 120B vs Sonnet 4.5 across 280 evaluations with per-scenario breakdown
+- feat[heartwood]: Change MCPServerSettings default transport from stdio to streamable-http
+- chore: Add /commit Claude Code skill for interactive commit workflows
+- feat[roots]: GDELT MCP server with global event search, article retrieval, and geo-event correlation tools
+- feat[infra]: Data-driven BackendTrafficPolicy for all Roots MCP servers — disables Envoy request timeout for MCP Streamable HTTP SSE responses
+- docs[entmoot]: GRAFT architecture analysis Phase 4 replication study — Sonnet 4.6 regression root cause analysis with run-level variance data across 280 evaluations
+- feat[entmoot]: DAG-driven control flow with REASON nodes as first-class DAG participants, `DAGFragment` merging, and self-referential detection in dependency resolution
+- feat[eval]: Multi-mode eval CLI (`--mode graft simple direct`), model registry with `--models` sweep, and head-to-head executor comparison
+- feat[roots]: Amazon Location Service integration with geocoding, place search, and routing tools - all persisting spatial datasets to S3
+- refactor[infra]: Migrate from MinIO to AWS S3 for object storage with support for S3-compatible alternatives
+- fix[roots:ogc]: Add missing DATASET label to per-layer tools enabling proper data persistence through gateway
+- fix[xylem]: Enhanced MCP passthrough JSON schema parsing to handle anyOf/allOf/oneOf composition patterns
+- docs[infra]: Storage configuration guide documenting S3 setup and migration from MinIO
+- docs[roots]: Location service documentation with AWS prerequisites and integration examples
+- docs: Restructure roadmap into initiatives/platform/capabilities layout, consolidate design docs into top-level section, and expand package documentation for Heartwood, Entmoot, and Xylem
+- bug[ci]: resolve CDK OOM, UI test scope, and Python coverage failures
+- feat[heartwood]: Shared models for pagination (`PaginatedResponse[T]`), dataset lifecycle (`DatasetOutput`, `DatasetStatusUpdate`), and MCP lineage tracking (`ToolCallMeta`)
+- feat[xylem|entmoot]: Pagination on all list endpoints (datasets, servers, tools, agents, history)
+- feat[roots]: Version-aware WFS pagination (1.0.0, 1.1.0, 2.0.0) and ESRI `exceededTransferLimit` support
+- feat[xylem|roots]: Dataset lifecycle tracking (PENDING → COMPLETE/FAILED) with progress notifications over the http-streamable protocol
+- feat[infra]: kubernetes implementation
+- feature[ui]: UI overhaul to support security requiremnts for integration with identity providers and optimized production builds.
+- docs[ui]: Glass UI architecture documentation with component diagrams and data flow
+- refactor[entmoot]: RequestContext propagation via contextvar with proper lifespan cleanup
+- refactor[xylem]: AsyncExitStack-based resource management following OTEL shutdown patterns
+- feature [heartwood]: OTEL framework and server implementation for distributed log tracing
+- feature[warden]: streamlined warden API contracts and ensured enforcement fangorn wide
+- feat[roots:analytics]: Created the roots geospatial analytic function
+- refactor[heartwood]: created reusable DuckDB pooling manager for all packages
+- refactor[xylem]: refactored into domain driven design paradigm
+- refactor[integration-tests]: Integration test suite fully passing
+- docs[warden|logs]: (12/22) logging and identity documents
+- refactor[all]: parse down unused code and centralized core data models to heartwood
+- docs[roadmap]: (12/18) Architecture documentation and roadmap updates
+- feat[entmoot]: Planner agent with structured plan generation using Pydantic models
+- feat[entmoot]: Executor agent with step-by-step tool execution and state management
+- feat[entmoot]: Agent templates system for reusable agent configurations
+- feat[entmoot]: Tool router for dynamic tool discovery and invocation
+- refactor[entmoot]: Remove legacy single-agent base.py implementation
+- feat[roots:geospatial-analytics]: SpaceTimeCorroboration analysis migrated from Xylem
+- feat[roots:geospatial-analytics]: Geospatial analytics MCP server with buffer, intersection, and correlation tools
+- feat[roots:geospatial-analytics]: Async worker architecture for long-running spatial computations
+- feat[ui]: React context system for global state management
+- feat[ui]: Execution plan visualization showing agent reasoning steps
+- feat[ui]: Conversation persistence with PostgreSQL backend
+- feat[ui]: Real-time streaming of agent responses and plan updates
+- feat[fangorn-api]: New FastAPI service for chat persistence
+- refactor[ui]: Remove legacy fangorn-poc UI
+- chore[docker]: Database schema updates for conversation storage
+- feat[heartwood]: Shared tool specification models for gateway integration
+- refactor[xylem]: Gateway tool discovery improvements
+- chore[docker]: Docker compose updates for new services
+- feat[docker]: Add UI service to docker-compose with hot reload support
+- feat[docker]: Pass AWS credentials through to entmoot container via env vars
+- feat[ci]: Add workflow rules to prevent duplicate MR/branch pipelines
+- refactor[heartwood]: Consolidate gateway models (ServerRegistration, ToolSearchResult, TransportType, HealthStatus) into heartwood.core.models
+- refactor[xylem]: Remove duplicate model definitions, import gateway models from heartwood
+- refactor[entmoot]: XylemClient now uses heartwood models instead of local duplicates
+- feat[heartwood]: Environment-based log format switching via FANGORN_ENV and HEARTWOOD_LOG_FORMAT
+- fix[heartwood]: Remove InMemorySessionService stub (session state lives in UI service Postgres)
+- test[heartwood]: Replace placeholder tests with real unit tests for config, YAML utils, and logger
+- chore: Remove strands-agent package (replaced by entmoot-based UI)
+- chore: Update keycloak realm config for Streamlit and additional redirect URIs
+- chore: Add Node.js artifacts to .gitignore
+- docs: Remove resolved issues section from known-issues.md
+- feat[warden]: Workspace resolution with JWT validation and transparent workspace injection across services
+- feat[heartwood]: MCP tool annotations model with hints (read_only, destructive, idempotent, open_world) and `to_capabilities()` method for searchable tags
+- feat[xylem]: PostgreSQL-backed tool registry with full-text search using tsvector indexing
+- feat[xylem]: Tool search API with relevance ranking, capability filtering, and read_only filter
+- feat[roots]: Tool naming cleanup - removed redundant "Query" prefix from ESRI and OGC tools
+- feat[heartwood]: LLM tool name conversion utilities (`qualified_name_to_llm_tool_name`, `llm_tool_name_to_qualified_name`)
+- docs: print page mkdocs for sharing and better marketing language
+- feat[warden|entmoot]: initial package structure stubbing out entmoot and warden
+- feat[xylem]: MCP-native gateway with passthrough tools - exposes external server tools directly as native MCP tools with consistent naming between SearchTools and invocation
+- docs: remodeling documentation to c4 models and design documentation for entmoot and warden systems
+- feat[heartwood]: Core infrastructure with config management, logging, and MCP framework
+- feat[heartwood]: Protocol-based interfaces for storage, sessions, and agents
+- feat[xylem]: DuckDB async query engine with connection pooling
+- feat[xylem]: FastAPI REST API with modular routing
+- feat[xylem]: Multi-backend workspace metadata storage (Memory, S3, PostgreSQL)
+- feat[xylem]: MCP analytics server and geospatial utilities
+- feat[roots]: ESRI/ArcGIS MCP server with service discovery and querying
+- feat[roots]: OGC WFS MCP server with per-layer and search initial capabilities
+- docs: MkDocs documentation structure and development standards
+- ci: Pre-commit hooks (Ruff, ESLint, Prettier)
+- ci: GitLab CI pipeline with lint and test stages
+- bug[ci]: changelog causes failure on mainline branch as no diff exists
+- bug[roots-esri]: Esri ArcGIS MCP server properly uses configuration pattern

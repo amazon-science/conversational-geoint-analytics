@@ -1,0 +1,16 @@
+id: tool-selection
+name: Tool Selection
+description: >
+  The finding concerns whether the agent chose appropriate available tools,
+  inspected capabilities when needed, and chained distinct tools when the
+  workflow required it.
+guidance:
+  - Use this dimension when evidence shows the agent chose the wrong tool,
+    missed an available tool, abandoned a needed tool chain, or robustly avoided
+    those failures.
+  - Do not tag tool selection only because the target used execute_python; judge
+    the underlying tool capabilities and calls the agent attempted through that
+    interface.
+metadata:
+  author: eval-team
+  version: '1.0'

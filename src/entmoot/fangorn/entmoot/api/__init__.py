@@ -1,0 +1,1 @@
+"""Entmoot FastAPI application."""

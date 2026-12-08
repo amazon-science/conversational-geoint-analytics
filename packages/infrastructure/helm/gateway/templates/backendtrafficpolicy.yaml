@@ -1,0 +1,250 @@
+# =============================================================================
+# Session Affinity (Global)
+# MCP Streamable HTTP and SSE require all requests from a client to hit the
+# same pod.  The SDK opens a background GET SSE listener after initialize();
+# if Envoy routes it to a different replica, the pod returns 401 (no session)
+# and the SDK's task group collapses — killing in-flight tool calls.
+# Cookie-based consistent hashing ensures affinity without client cooperation.
+# =============================================================================
+
+---
+# Warden session affinity — authorize calls must be stateless today, but
+# any future SSE/WebSocket promotion requires same-pod routing.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: warden-affinity-policy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: fangorn-warden
+  loadBalancer:
+    type: ConsistentHash
+    consistentHash:
+      type: Cookie
+      cookie:
+        name: _fangorn_affinity
+        ttl: 300s
+  timeout:
+    http:
+      connectionIdleTimeout: 300s
+
+---
+# UI session affinity — Next.js SSE streams for agent execution events
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: ui-affinity-policy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: fangorn-ui
+  loadBalancer:
+    type: ConsistentHash
+    consistentHash:
+      type: Cookie
+      cookie:
+        name: _fangorn_affinity
+        ttl: 300s
+  timeout:
+    http:
+      connectionIdleTimeout: 300s
+
+# =============================================================================
+# BackendTrafficPolicy for SSE/Streaming endpoints
+# Extends timeouts for long-running streaming connections (agent invocations)
+# and MCP Streamable HTTP connections (tool calls with external API latency)
+# =============================================================================
+
+---
+# Extended timeout policy for Entmoot streaming endpoints
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: entmoot-streaming-policy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: fangorn-entmoot
+  loadBalancer:
+    type: ConsistentHash
+    consistentHash:
+      type: Cookie
+      cookie:
+        name: _fangorn_affinity
+        ttl: 300s
+  timeout:
+    http:
+      # Disable request timeout for streaming (0 = no timeout)
+      # This is critical for SSE - without it, Envoy will timeout the stream
+      requestTimeout: 0s
+      # Connection timeout for establishing connection
+      connectionIdleTimeout: 300s
+      # Max time for the entire connection (10 minutes for long agent runs)
+      maxConnectionDuration: 600s
+    tcp:
+      # TCP connection timeout
+      connectTimeout: 30s
+
+---
+# Extended timeout policy for Xylem streaming/MCP endpoints
+# Xylem proxies tool calls to Roots MCP servers — total latency includes
+# external API pagination + Iceberg writes.  Without this, Envoy's default
+# 15s request timeout kills the MCP session mid-flight.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: xylem-streaming-policy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: fangorn-xylem
+  loadBalancer:
+    type: ConsistentHash
+    consistentHash:
+      type: Cookie
+      cookie:
+        name: _fangorn_affinity
+        ttl: 300s
+  timeout:
+    http:
+      requestTimeout: 0s
+      connectionIdleTimeout: 300s
+      maxConnectionDuration: 600s
+    tcp:
+      connectTimeout: 30s
+
+# =============================================================================
+# BackendTrafficPolicy for Roots MCP Servers
+# MCP Streamable HTTP uses SSE responses — Envoy's default 15s request timeout
+# kills tool calls that involve external API latency (e.g., ESRI, OGC).
+# Rendered only alongside the direct routes they target (roots.exposeDirectRoutes).
+# =============================================================================
+
+{{- if .Values.roots.exposeDirectRoutes }}
+{{- $root := . -}}
+{{- $serverTypes := list "esri" "ogc" "geospatial" "analytics" "location" "artifacts" "opensearch" "spatialAnalytics" "stac" "openapi" "textAnalysis" -}}
+{{- /* mlops, kserve, and capabilities servers are gated by the
+       effective MLOps switch (features.mlops profile AND mlops.enabled) */ -}}
+{{- if (include "gateway.mlopsEnabled" $root) }}
+  {{- $serverTypes = append $serverTypes "mlops" }}
+  {{- $serverTypes = append $serverTypes "kserve" }}
+  {{- $serverTypes = append $serverTypes "capabilities" }}
+{{- end }}
+
+{{- range $serverType := $serverTypes }}
+{{- $typeConfig := index $root.Values.roots $serverType }}
+{{- if $typeConfig }}
+{{- range $server := $typeConfig.servers }}
+{{- if or (not (hasKey $server "enabled")) $server.enabled }}
+{{- $routePath := default $server.name $server.routePath }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: {{ $server.name }}-mcp-policy
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "gateway.labels" $root | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: fangorn-{{ $server.name }}
+  loadBalancer:
+    type: ConsistentHash
+    consistentHash:
+      type: Cookie
+      cookie:
+        name: _fangorn_affinity
+        ttl: 120s
+  timeout:
+    http:
+      # Disable request timeout for MCP Streamable HTTP (SSE responses)
+      requestTimeout: 0s
+      connectionIdleTimeout: 120s
+      maxConnectionDuration: 300s
+    tcp:
+      connectTimeout: 30s
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+# =============================================================================
+# BackendTrafficPolicy for MLOps UI Dashboards
+# These are interactive UIs with potentially long-running API calls
+# (e.g., MLflow artifact downloads)
+# =============================================================================
+
+{{- if (include "gateway.mlopsEnabled" .) }}
+{{- $mlopsServices := dict "mlflow" "fangorn-mlflow" }}
+{{- range $name, $routeName := $mlopsServices }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: {{ $routeName }}-policy
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "gateway.labels" $ | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $routeName }}
+  timeout:
+    http:
+      requestTimeout: 120s
+      connectionIdleTimeout: 300s
+      maxConnectionDuration: 600s
+    tcp:
+      connectTimeout: 30s
+{{- end }}
+{{- end }}
+
+# =============================================================================
+# BackendTrafficPolicy for Grafana Dashboard
+# Interactive UI with potentially long-running queries
+# =============================================================================
+
+{{- if .Values.observability.enabled }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: fangorn-grafana-policy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: fangorn-grafana
+  timeout:
+    http:
+      requestTimeout: 120s
+      connectionIdleTimeout: 300s
+      maxConnectionDuration: 600s
+    tcp:
+      connectTimeout: 30s
+{{- end }}
+

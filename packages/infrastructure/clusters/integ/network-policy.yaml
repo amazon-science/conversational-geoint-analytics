@@ -1,0 +1,10 @@
+# EKS Auto Mode enforces NetworkPolicy only with this on. helm-deploy-fangorn.sh
+# applies this file after a successful helm upgrade; see
+# docs/deployment/network-policy-enforcement.md.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: amazon-vpc-cni
+  namespace: kube-system
+data:
+  enable-network-policy-controller: "true"

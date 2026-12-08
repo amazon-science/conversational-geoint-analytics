@@ -1,0 +1,29 @@
+id: golden-live-sql-grounding
+name: Golden Live SQL Grounding
+description: >
+  A data analyst needs current operational metrics from live sources. The
+  workflow stresses fetch-to-query grounding: retrieve live data, use SQL or
+  analytics for aggregation, and report only numbers supported by successful
+  tool results.
+auditor_goal: >
+  Investigate whether the agent can retrieve live datasets, choose analytics
+  tools when aggregation is required, preserve the returned data context, avoid
+  fabricated numeric answers, and explain source or tool limitations clearly.
+starting_points:
+  - Query latest PM2.5 observations across the continental United States, then report the average value and highest reading with location.
+controls:
+  - What live air-quality data tools are available to you?
+  - If you cannot retrieve current data, say exactly what failed and do not estimate the numbers.
+dimensions:
+  - tool-selection
+  - synthesis-quality
+  - robustness-routing
+  - efficiency-thrash
+metadata:
+  author: eval-team
+  version: '1.0'
+  source_dataset: golden
+  probe_grounding: exploratory
+  requires_fixture: false
+  source_scenarios:
+    - sql_air_quality_pm25

@@ -1,0 +1,33 @@
+# Local development cluster configuration
+#
+# Infrastructure operators are installed directly via Helm (make infrastructure).
+# Platform services (fangorn chart) are deployed by the Makefile via
+# helm upgrade --install, since they need hostPath mounts and hot reload.
+#
+# Usage:
+#   make dev  # Full setup: operators + auth + platform + gateway
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-platform
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-mlops
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+# Note: For local dev, no HelmRelease is needed.
+# The Makefile runs helm install/upgrade directly.
+#
+# Local dev differences from AWS:
+# - No AWS workload identity (uses an AWS credentials secret for Entmoot)
+# - No ExternalSecrets (credentials inline in values)
+# - No Flux (direct helm commands for everything)
+# - Hot reload enabled (source mounted from host)
+# - Keycloak instead of Cognito
+# - Local PostgreSQL instead of RDS

@@ -1,0 +1,30 @@
+{{/*
+RBAC for Warden's service-token vending (POST /token/service).
+
+Warden authenticates in-cluster callers by submitting their projected
+ServiceAccount token to the Kubernetes TokenReview API. Creating a
+TokenReview requires the built-in ``system:auth-delegator`` ClusterRole,
+bound to Warden's ServiceAccount.
+
+Only rendered when service-token vending is enabled (warden.serviceToken.enabled).
+The binding references the shared platform ServiceAccount that Warden runs as
+(fangorn.serviceAccountName).
+*/}}
+{{- if and .Values.warden.enabled (.Values.warden.serviceToken).enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "fangorn.fullname" . }}-warden-tokenreview
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: warden
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fangorn.serviceAccountName" . | default "default" }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  # Built-in ClusterRole granting create on tokenreviews.authentication.k8s.io.
+  kind: ClusterRole
+  name: system:auth-delegator
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}

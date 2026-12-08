@@ -1,0 +1,105 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ${JOB_NAME}
+  namespace: fangorn-platform
+  labels:
+    app.kubernetes.io/component: eval-harness
+    app.kubernetes.io/instance: fangorn
+    eval.dataset: ${DATASET}
+    eval.model: ${MODEL}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  # Hard stop for a wedged run (a hung execution would otherwise hold the pod,
+  # which Karpenter is told not to disrupt, indefinitely).
+  activeDeadlineSeconds: ${ACTIVE_DEADLINE_SECONDS}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: eval-harness
+      annotations:
+        # Long eval runs (esp. --runs N) outlive Karpenter consolidation. Without
+        # this, Karpenter evicts the pod as "Underutilized" mid-run and the Job
+        # fails (backoffLimit: 0, restartPolicy: Never). Protect it from
+        # voluntary disruption for the duration of the run.
+        karpenter.sh/do-not-disrupt: "true"
+    spec:
+      serviceAccountName: fangorn-platform
+      restartPolicy: Never
+      containers:
+        - name: eval
+          image: ${ECR_REGISTRY}/fangorn-${TARGET}-eval:${IMAGE_TAG}
+          # Always pull: eval images are rebuilt in place under a stable tag,
+          # so IfNotPresent would run a stale cached layer on the node.
+          imagePullPolicy: Always
+          command: ["python", "-m", "packages.tests.eval.harness"]
+          args:
+            - "run"
+            - "--dataset"
+            - "${DATASET}"
+            - "--model"
+            - "${MODEL}"
+            - "--mode"
+            - "${MODE}"
+            - "--runs"
+            - "${RUNS}"
+            - "--concurrency"
+            - "${CONCURRENCY}"
+            - "--live"
+            - "--workspace"
+            - "${WORKSPACE_ID}"
+            - "--judge"
+            - "llm"
+            - "--mlflow"
+            - "--save-baseline"
+            - "${BASELINE_NAME}"
+          env:
+            - name: FANGORN_ENTMOOT_URL
+              value: "http://fangorn-entmoot:8020"
+            - name: FANGORN_GATEWAY_URL
+              value: "http://fangorn-entmoot:8020"
+            # Direct xylem URL for in-cluster fixture seeding (POST /api/v1/datasets).
+            - name: FANGORN_XYLEM_URL
+              value: "http://fangorn-xylem:8000"
+            - name: MLFLOW_TRACKING_URI
+              value: "http://fangorn-mlflow.fangorn-mlops:5000"
+            - name: FANGORN_WORKSPACE_ID
+              value: "${WORKSPACE_ID}"
+            # Builtin chat agent — has discovery + data-layers + analytics tool
+            # groups. Pinned explicitly (matches the harness default).
+            - name: FANGORN_AGENT_ID
+              value: "chat"
+            - name: AWS_REGION
+              value: "us-east-1"
+            # Cognito auth for entmoot API (pod has internet egress). run-eval.sh
+            # defaults to the machine client; the scheduled sweep passes the
+            # analyst test client, the same principal eval-smoke runs as.
+            - name: FANGORN_COGNITO_DOMAIN
+              value: "${COGNITO_DOMAIN}"
+            - name: FANGORN_COGNITO_CLIENT_ID
+              value: "${COGNITO_CLIENT_ID}"
+            - name: FANGORN_COGNITO_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ${COGNITO_SECRET_NAME}
+                  key: ${COGNITO_SECRET_KEY}
+            - name: FANGORN_EVAL_MLFLOW
+              value: "true"
+            # Durable run history (results/export.py). Empty disables the export.
+            - name: FANGORN_EVAL_EXPORT_S3
+              value: "${EXPORT_S3_URI}"
+            # The pod has no CI_* variables; these stamp the exported summary.
+            - name: FANGORN_EVAL_GIT_SHA
+              value: "${EVAL_GIT_SHA}"
+            - name: FANGORN_EVAL_GIT_BRANCH
+              value: "${EVAL_GIT_BRANCH}"
+            - name: FANGORN_EVAL_PIPELINE_ID
+              value: "${EVAL_PIPELINE_ID}"
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"

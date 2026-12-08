@@ -1,0 +1,253 @@
+{{- if .Values.ui.enabled }}
+{{- $config := .Values.ui }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fangorn.fullname" . }}-ui
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ui
+spec:
+  {{- /* HPA (config.autoscaling.enabled) owns replicas when set; omit the
+     static field so the two controllers do not thrash the count. */}}
+  {{- if not ($config.autoscaling).enabled }}
+  replicas: {{ $config.replicaCount | default (.Values.global.replicaCount | default 1) }}
+  {{- end }}
+  {{- include "fangorn.deployStrategy" . | nindent 2 }}
+  {{- include "fangorn.minReadySeconds" . | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "fangorn.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: ui
+  template:
+    metadata:
+      labels:
+        {{- include "fangorn.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: ui
+      {{- with $config.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with include "fangorn.imagePullSecrets" . }}{{ . | nindent 6 }}{{- end }}
+      # Graceful drain on consolidation eviction (#572) — finish in-flight
+      # requests before exit rather than dropping them on SIGKILL. Default 90s.
+      terminationGracePeriodSeconds: {{ $config.terminationGracePeriodSeconds | default 90 }}
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      {{- with $config.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "fangorn.topologySpread" (dict "root" . "component" "ui" "replicas" ($config.replicaCount | default (.Values.global.replicaCount | default 1))) | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        {{- if and $config.hotReload $config.hotReload.enabled .Values.global.hostSourcePath }}
+        runAsUser: {{ .Values.global.hostSourceUid | default 1000 }}
+        runAsGroup: {{ .Values.global.hostSourceGid | default 1000 }}
+        fsGroup: {{ .Values.global.hostSourceGid | default 1000 }}
+        {{- else }}
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        {{- end }}
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if and $config.hotReload $config.hotReload.enabled .Values.global.hostSourcePath }}
+      initContainers:
+        - name: copy-node-modules
+          image: {{ include "fangorn.uiImage" (dict "root" . "config" $config) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command: ['sh', '-c', 'cp -a /app/node_modules/. /target-node-modules/']
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          {{- with (include "fangorn.extraEnv" . | trim) }}
+          env:
+            {{- . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: node-modules
+              mountPath: /target-node-modules
+            {{- with include "fangorn.extraVolumeMounts" . }}{{ . | nindent 12 }}{{- end }}
+      {{- end }}
+      containers:
+        - name: ui
+          image: {{ include "fangorn.uiImage" (dict "root" . "config" $config) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: {{ $config.port }}
+              protocol: TCP
+          {{- if and $config.hotReload $config.hotReload.enabled .Values.global.hostSourcePath }}
+          {{- /* Dev mode: Next.js dev server with full source mount */}}
+          volumeMounts:
+            - name: source-code
+              mountPath: /app
+          {{- /* Mount node_modules copied from image */}}
+            - name: node-modules
+              mountPath: /app/node_modules
+          {{- /* Next.js cache — emptyDir so it never persists stale lockfiles on the host */}}
+            - name: next-cache
+              mountPath: /app/.next
+          {{- /* Mount SDK workspace packages into node_modules for resolution */}}
+            - name: sdk-core
+              mountPath: /app/node_modules/@fangorn/core
+            - name: sdk-react
+              mountPath: /app/node_modules/@fangorn/react
+            - name: sdk-plugins
+              mountPath: /app/node_modules/@fangorn/plugins
+            {{- include "fangorn.caBundleVolumeMount" . | nindent 12 }}
+            {{- with include "fangorn.extraVolumeMounts" . }}{{ . | nindent 12 }}{{- end }}
+          env:
+            {{- range $key, $value := $config.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+            - name: VALKEY_URL
+              value: {{ include "fangorn.valkeyUrl" . | quote }}
+            - name: WARDEN_URL
+              value: {{ printf "http://%s-warden:%d" (include "fangorn.fullname" .) (int $.Values.warden.port) | quote }}
+            {{- include "fangorn.basemapCspEnv" $config | nindent 12 }}
+            {{- include "fangorn.caBundleEnv" . | nindent 12 }}
+            {{- with include "fangorn.releaseEnv" . }}{{ . | nindent 12 }}{{- end }}
+            {{- with include "fangorn.extraEnv" . }}{{ . | nindent 12 }}{{- end }}
+          {{- else }}
+          {{- /* Prod mode: Next.js standalone server */}}
+          {{- if hasKey ($config.env | default dict) "KEEP_ALIVE_TIMEOUT" }}
+          {{- fail "ui: env must not set KEEP_ALIVE_TIMEOUT; the chart sets it from global.serverKeepAliveSeconds" }}
+          {{- end }}
+          env:
+            - name: KEEP_ALIVE_TIMEOUT
+              value: {{ mul (required "global.serverKeepAliveSeconds is required" $.Values.global.serverKeepAliveSeconds) 1000 | quote }}
+            {{- $authEnv := include "fangorn.uiAuthEnv" . | trim }}
+            {{- $authNames := list }}
+            {{- range (fromYamlArray $authEnv) }}
+            {{- $authNames = append $authNames .name }}
+            {{- end }}
+            {{- range $key, $value := $config.env }}
+            {{- if not (has $key $authNames) }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- end }}
+            - name: VALKEY_URL
+              value: {{ include "fangorn.valkeyUrl" . | quote }}
+            - name: WARDEN_URL
+              value: {{ printf "http://%s-warden:%d" (include "fangorn.fullname" .) (int $.Values.warden.port) | quote }}
+            {{- /* Default auth provider is runtime-driven (read by the UI from
+                   this env var at request time), not baked into the image — see
+                   packages/ui/app/lib/runtime-config.ts. Emitted unconditionally
+                   from externalAuth.provider so it applies regardless of the
+                   cognito/envFromSecrets paths below; an explicit value in
+                   ui.env still wins (it's rendered in the range above). */}}
+            {{- if not (hasKey $config.env "NEXT_PUBLIC_DEFAULT_AUTH_PROVIDER") }}
+            - name: NEXT_PUBLIC_DEFAULT_AUTH_PROVIDER
+              value: {{ .Values.externalAuth.provider | quote }}
+            {{- end }}
+            {{- include "fangorn.basemapCspEnv" $config | nindent 12 }}
+            {{- with $authEnv }}{{ . | nindent 12 }}{{- end }}
+            {{- include "fangorn.caBundleEnv" . | nindent 12 }}
+            {{- with include "fangorn.releaseEnv" . }}{{ . | nindent 12 }}{{- end }}
+            {{- with include "fangorn.extraEnv" . }}{{ . | nindent 12 }}{{- end }}
+          {{- if or (.Values.global.caBundle).secretName .Values.global.extraVolumeMounts }}
+          volumeMounts:
+            {{- include "fangorn.caBundleVolumeMount" . | nindent 12 }}
+            {{- with include "fangorn.extraVolumeMounts" . }}{{ . | nindent 12 }}{{- end }}
+          {{- end }}
+          {{- end }}
+          {{- if and $config.hotReload $config.hotReload.enabled .Values.global.hostSourcePath }}
+          startupProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 60
+          {{- end }}
+          livenessProbe:
+            {{- if and $config.hotReload $config.hotReload.enabled .Values.global.hostSourcePath }}
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 3
+            {{- else }}
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+            {{- end }}
+          readinessProbe:
+            {{- if and $config.hotReload $config.hotReload.enabled .Values.global.hostSourcePath }}
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 3
+            {{- else }}
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+            {{- end }}
+          {{- include "fangorn.preStopHook" . | nindent 10 }}
+          resources:
+            {{- toYaml $config.resources | nindent 12 }}
+      {{- $hotReloadVolumes := and $config.hotReload $config.hotReload.enabled .Values.global.hostSourcePath }}
+      {{- if or $hotReloadVolumes (.Values.global.caBundle).secretName .Values.global.extraVolumes }}
+      volumes:
+        {{- if $hotReloadVolumes }}
+        - name: source-code
+          hostPath:
+            path: {{ .Values.global.hostSourcePath }}/packages/ui/app
+            type: Directory
+        - name: node-modules
+          emptyDir: {}
+        - name: next-cache
+          emptyDir: {}
+        - name: sdk-core
+          hostPath:
+            path: {{ .Values.global.hostSourcePath }}/packages/ui/core
+            type: Directory
+        - name: sdk-react
+          hostPath:
+            path: {{ .Values.global.hostSourcePath }}/packages/ui/react
+            type: Directory
+        - name: sdk-plugins
+          hostPath:
+            path: {{ .Values.global.hostSourcePath }}/packages/ui/plugins
+            type: Directory
+        {{- end }}
+        {{- include "fangorn.caBundleVolume" . | nindent 8 }}
+        {{- with include "fangorn.extraVolumes" . }}{{ . | nindent 8 }}{{- end }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fangorn.fullname" . }}-ui
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ui
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ $config.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "fangorn.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: ui
+{{- end }}

@@ -1,0 +1,24 @@
+# Fangorn Platform Helm Chart
+# Platform services for Kubernetes deployment
+# For local dev, deploy the fangorn-data chart first (PostgreSQL, Valkey)
+
+apiVersion: v2
+name: fangorn
+description: Fangorn geospatial analytics platform
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+
+keywords:
+  - mlops
+  - agentic
+  - ml-engineering
+  - mcp
+  - agents
+
+maintainers:
+  - name: Fangorn Team
+
+# No dependencies - using external database and object storage
+# For local dev: `make dev-infra` (scripts/helm-deploy-data.sh) installs fangorn-data
+# For production: configure database and objectStorage in values.yaml

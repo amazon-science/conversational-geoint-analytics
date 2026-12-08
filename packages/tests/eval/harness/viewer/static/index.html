@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fangorn Eval</title>
+    <style>
+        :root {
+            --bg-0: #0a0b0f;
+            --bg-1: #12141c;
+            --bg-2: #1a1d28;
+            --bg-3: #242836;
+            --bg-hover: #2c3044;
+            --border: #2e3348;
+            --text-1: #eceef4;
+            --text-2: #a0a5ba;
+            --text-3: #6b7085;
+            --accent: #6366f1;
+            --accent-dim: rgba(99,102,241,0.12);
+            --green: #22c55e;
+            --green-dim: rgba(34,197,94,0.12);
+            --red: #ef4444;
+            --red-dim: rgba(239,68,68,0.12);
+            --yellow: #eab308;
+            --yellow-dim: rgba(234,179,8,0.12);
+            --blue: #3b82f6;
+            --purple: #a855f7;
+            --orange: #f97316;
+            --radius: 6px;
+        }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif; background: var(--bg-0); color: var(--text-1); min-height: 100vh; font-size: 13px; }
+        .app { display: flex; flex-direction: column; min-height: 100vh; }
+
+        /* Header */
+        .header { display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem 1.5rem; border-bottom: 1px solid var(--border); background: var(--bg-1); }
+        .header h1 { font-size: 0.95rem; font-weight: 600; letter-spacing: -0.01em; }
+        .header .tag { background: var(--accent-dim); color: var(--accent); padding: 0.15rem 0.45rem; border-radius: 3px; font-size: 0.65rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
+
+        /* Nav */
+        .nav { display: flex; gap: 0; padding: 0 1.5rem; border-bottom: 1px solid var(--border); background: var(--bg-1); }
+        .nav-btn { padding: 0.65rem 1rem; color: var(--text-3); cursor: pointer; border: none; background: none; font-size: 0.8rem; font-weight: 500; border-bottom: 2px solid transparent; transition: all 0.1s; }
+        .nav-btn:hover { color: var(--text-2); }
+        .nav-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+        /* Content */
+        .content { flex: 1; padding: 1.5rem; max-width: 1400px; margin: 0 auto; width: 100%; }
+        .view { display: none; }
+        .view.active { display: block; }
+
+        /* Stats */
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0.75rem; margin-bottom: 1.5rem; }
+        .stat-card { background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 0.9rem; }
+        .stat-card .label { font-size: 0.65rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-3); margin-bottom: 0.2rem; }
+        .stat-card .value { font-size: 1.4rem; font-weight: 700; }
+        .stat-card .value.green { color: var(--green); }
+        .stat-card .value.yellow { color: var(--yellow); }
+        .stat-card .value.red { color: var(--red); }
+
+        /* Tables */
+        .table-wrap { background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+        table { width: 100%; border-collapse: collapse; }
+        th { text-align: left; padding: 0.55rem 0.75rem; font-size: 0.68rem; font-weight: 500; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-3); background: var(--bg-3); border-bottom: 1px solid var(--border); }
+        td { padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--border); }
+        tr:last-child td { border-bottom: none; }
+        tr:hover td { background: var(--bg-hover); }
+        tr.clickable { cursor: pointer; }
+
+        /* Badges */
+        .badge { display: inline-block; padding: 0.1rem 0.4rem; border-radius: 3px; font-weight: 600; font-size: 0.75rem; }
+        .badge-green { background: var(--green-dim); color: var(--green); }
+        .badge-red { background: var(--red-dim); color: var(--red); }
+        .badge-yellow { background: var(--yellow-dim); color: var(--yellow); }
+        .badge-accent { background: var(--accent-dim); color: var(--accent); }
+        .mono { font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: 0.78em; }
+
+        /* Trace timeline */
+        .trace-section { margin-top: 1rem; }
+        .trace-header { font-size: 0.75rem; font-weight: 600; color: var(--text-2); margin-bottom: 0.5rem; text-transform: uppercase; letter-spacing: 0.03em; }
+        .span-row { display: flex; align-items: center; padding: 0.3rem 0; }
+        .span-label { width: 140px; font-size: 0.72rem; color: var(--text-2); flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .span-track { flex: 1; height: 20px; position: relative; margin: 0 0.5rem; background: var(--bg-3); border-radius: 3px; }
+        .span-fill { position: absolute; top: 2px; bottom: 2px; border-radius: 2px; min-width: 4px; }
+        .span-fill.model { background: var(--blue); }
+        .span-fill.tool { background: var(--purple); }
+        .span-fill.agent { background: var(--accent); }
+        .span-fill.chat { background: var(--blue); }
+        .span-time { width: 60px; text-align: right; font-size: 0.7rem; color: var(--text-3); flex-shrink: 0; font-family: monospace; }
+
+        /* Detail view */
+        .detail-card { background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; margin-bottom: 0.75rem; }
+        .detail-card h3 { font-size: 0.75rem; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 0.5rem; }
+        .detail-body { font-size: 0.82rem; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+        .detail-body.code { background: var(--bg-0); border: 1px solid var(--border); border-radius: 4px; padding: 0.75rem; max-height: 400px; overflow-y: auto; font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; }
+
+        /* Dimensions radar */
+        .dims-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0.4rem; }
+        .dim-item { text-align: center; padding: 0.4rem; background: var(--bg-3); border-radius: 4px; }
+        .dim-item .dim-score { font-size: 1.1rem; font-weight: 700; }
+        .dim-item .dim-name { font-size: 0.6rem; color: var(--text-3); text-transform: uppercase; margin-top: 0.1rem; }
+
+        /* Buttons */
+        .btn { background: var(--bg-3); border: 1px solid var(--border); color: var(--text-2); padding: 0.35rem 0.7rem; border-radius: 4px; cursor: pointer; font-size: 0.78rem; }
+        .btn:hover { background: var(--bg-hover); color: var(--text-1); }
+        .section-title { font-size: 0.85rem; font-weight: 600; margin-bottom: 0.75rem; }
+
+        /* Audit-specific */
+        .finding-card { background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 0.9rem; margin-bottom: 0.6rem; }
+        .finding-card .finding-header { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.4rem; }
+        .finding-card .finding-stmt { font-size: 0.82rem; color: var(--text-1); line-height: 1.5; }
+        .finding-card .finding-evidence { font-size: 0.75rem; color: var(--text-2); margin-top: 0.4rem; line-height: 1.5; }
+        .probe-card { background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 0.9rem; margin-bottom: 0.6rem; cursor: pointer; transition: border-color 0.1s; }
+        .probe-card:hover { border-color: var(--accent); }
+        .probe-card .probe-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.3rem; }
+        .probe-card .probe-query { font-size: 0.82rem; color: var(--text-1); font-style: italic; }
+        .probe-card .probe-meta { display: flex; gap: 0.75rem; margin-top: 0.4rem; font-size: 0.72rem; color: var(--text-3); }
+        .tag-pill { display: inline-block; padding: 0.1rem 0.35rem; border-radius: 3px; font-size: 0.68rem; font-weight: 600; background: var(--bg-3); color: var(--text-2); margin-right: 0.25rem; }
+        .tag-pill.THRASH { background: var(--yellow-dim); color: var(--yellow); }
+        .tag-pill.SLOW { background: var(--red-dim); color: var(--red); }
+        .tag-pill.EMPTY { background: var(--red-dim); color: var(--red); }
+        .tag-pill.OK { background: var(--green-dim); color: var(--green); }
+        .tag-pill.INFRA { background: var(--accent-dim); color: var(--accent); }
+        .verdict-icon { font-size: 0.85rem; }
+        .verdict-CONFIRMED { color: var(--red); }
+        .verdict-REFUTED { color: var(--green); }
+        .verdict-INCONCLUSIVE { color: var(--yellow); }
+        .audit-timeline { position: relative; padding-left: 1.5rem; border-left: 2px solid var(--border); margin: 1rem 0; }
+        .audit-timeline .tl-item { position: relative; padding-bottom: 1rem; }
+        .audit-timeline .tl-item::before { content: ''; position: absolute; left: -1.6rem; top: 0.35rem; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); border: 2px solid var(--bg-0); }
+        .audit-timeline .tl-item.tool_use::before { background: var(--purple); }
+        .audit-timeline .tl-item.tool_result::before { background: var(--blue); }
+        .audit-timeline .tl-item.text::before { background: var(--text-2); }
+        .audit-timeline .tl-item.error::before { background: var(--red); }
+
+        /* Empty */
+        .empty { text-align: center; padding: 3rem; color: var(--text-3); }
+    </style>
+</head>
+<body>
+<div class="app">
+    <div class="header">
+        <h1>Fangorn Eval</h1>
+        <span class="tag">Harness v1</span>
+    </div>
+    <div class="nav">
+        <button class="nav-btn active" data-view="leaderboard">Leaderboard</button>
+        <button class="nav-btn" data-view="runs">Runs</button>
+        <button class="nav-btn" data-view="traces">Trace Explorer</button>
+        <button class="nav-btn" data-view="audits">Audits</button>
+    </div>
+    <div class="content">
+        <div id="leaderboard" class="view active"></div>
+        <div id="runs" class="view"></div>
+        <div id="traces" class="view"></div>
+        <div id="audits" class="view"></div>
+    </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

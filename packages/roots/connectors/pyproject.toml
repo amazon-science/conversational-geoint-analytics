@@ -1,0 +1,60 @@
+[project]
+name = "fangorn-roots-connectors"
+version = "0.0.0"
+description = "Roots Generic connectors domain — the openapi and opensearch servers"
+requires-python = ">=3.13"
+license = {text = "MIT"}
+authors = [
+    {name = "Fangorn Team"},
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "fangorn-heartwood[mcp]",
+    # Floor only — uv.lock carries the exact version, bounded by aiobotocore's
+    # botocore cap (heartwood[aws]). An exact pin goes unsatisfiable when
+    # renovate bumps it past that cap (MR !529).
+    "boto3>=1.40.61",
+    "geopandas==1.2.0",
+    "httpx==0.29.0",
+    "mcp[cli]==1.30.0",
+    "pandas==3.1.1",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.3",
+    "pyyaml>=6.0.4",
+    "fangorn-roots-core",
+    "shapely==2.2.0",
+    "fangorn-warden",
+]
+
+[build-system]
+requires = ["setuptools >=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["fangorn.roots.connectors*"]
+
+[project.scripts]
+roots-connectors-opensearch = "fangorn.roots.connectors.opensearch.server:main"
+roots-connectors-openapi = "fangorn.roots.connectors.openapi.server:main"
+
+[tool.uv.sources]
+fangorn-heartwood = {workspace = true}
+fangorn-warden = {workspace = true}
+fangorn-roots-core = {workspace = true}
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"
+markers = [
+    "integration: marks tests as integration tests (may require external services)",
+]

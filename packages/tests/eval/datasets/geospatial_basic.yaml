@@ -1,0 +1,156 @@
+name: geospatial_basic
+description: >
+  Analyst workflow queries mirroring real usage patterns. Adapted from
+  answer_quality/queries.py — these are queries the system actually handles
+  today via tool discovery + SDK execution.
+version: "2.0"
+scenarios:
+  # ── Lookup: single tool, direct answer ─────────────────────────────
+
+  - id: pentagon_geocode
+    name: Geocode the Pentagon
+    query: "Where is the Pentagon and what are its coordinates?"
+    category: lookup
+    difficulty: easy
+    tier: 1
+    tags: [geocoding, single_tool]
+    expected_output_keywords: ["Pentagon", "latitude", "longitude", "Virginia"]
+
+  - id: california_wildfires
+    name: Active California wildfires
+    query: "What active wildfires are currently burning in California?"
+    category: lookup
+    difficulty: easy
+    tier: 1
+    tags: [fire, viirs, single_tool]
+    expected_output_keywords: ["wildfire", "California", "fire"]
+
+  - id: florida_warnings
+    name: Florida weather warnings
+    query: "What weather warnings are active in Florida right now?"
+    category: lookup
+    difficulty: easy
+    tier: 1
+    tags: [weather, alerts, single_tool]
+    expected_output_keywords: ["warning", "Florida"]
+
+  - id: hormuz_traffic
+    name: Strait of Hormuz vessel traffic
+    query: "What vessel traffic is in the Strait of Hormuz right now?"
+    category: lookup
+    difficulty: easy
+    tier: 1
+    tags: [maritime, ais, single_tool]
+    expected_output_keywords: ["vessel", "Hormuz"]
+
+  # ── Multi-step: chained tool calls ─────────────────────────────────
+
+  - id: whitehouse_nearby
+    name: Fire stations near White House
+    query: "What fire stations are within 10 miles of the White House?"
+    category: multi_step
+    difficulty: medium
+    tier: 2
+    tags: [proximity, geocoding, feature_query]
+    expected_output_keywords: ["fire station", "White House"]
+
+  - id: nyc_dc_route
+    name: NYC to DC route
+    query: "What is the driving route and distance from New York City to Washington DC?"
+    category: multi_step
+    difficulty: medium
+    tier: 2
+    tags: [routing, distance, geocoding]
+    expected_output_keywords: ["route", "distance", "New York", "Washington"]
+
+  - id: singapore_vessels
+    name: Singapore port vessels
+    query: "What vessels are near the port of Singapore and where are they headed?"
+    category: multi_step
+    difficulty: medium
+    tier: 2
+    tags: [maritime, ais, port, proximity]
+    expected_output_keywords: ["vessel", "Singapore"]
+
+  - id: lax_hazards
+    name: LAX weather hazards
+    query: "Are there any weather hazards near Los Angeles International Airport?"
+    category: multi_step
+    difficulty: medium
+    tier: 2
+    tags: [weather, proximity, aviation]
+    expected_output_keywords: ["hazard", "Los Angeles", "airport"]
+
+  # ── SQL Analytics: requires RunSQLQuery or analytics.sql ───────────
+
+  - id: wildfire_severity_sql
+    name: Top 10 wildfires by area
+    query: >
+      Fetch active US wildfires and use SQL to find the 10 largest
+      fires by area, showing their names, states, and acreage
+    category: sql_analytics
+    difficulty: hard
+    tier: 3
+    tags: [sql, aggregation, fire, sorting]
+    expected_output_keywords: ["wildfire", "acreage"]
+
+  - id: earthquake_depth_sql
+    name: Earthquake depth analysis
+    query: >
+      Get recent seismic data and use SQL to calculate the average
+      depth and magnitude by region
+    category: sql_analytics
+    difficulty: hard
+    tier: 3
+    tags: [sql, aggregation, seismic, statistics]
+    expected_output_keywords: ["earthquake", "depth", "magnitude", "average"]
+
+  - id: vessel_speed_sql
+    name: Fastest vessels in South China Sea
+    query: >
+      Get vessel traffic in the South China Sea and use SQL to find
+      the 5 fastest-moving vessels and their headings
+    category: sql_analytics
+    difficulty: hard
+    tier: 3
+    tags: [sql, maritime, sorting, ais]
+    expected_output_keywords: ["vessel", "speed", "heading"]
+
+  # ── Geospatial operations: Buffer/Intersect/Distance ───────────────
+
+  - id: wildfire_wind_intersect
+    name: Wildfire-wind overlap
+    query: >
+      Which areas have both active wildfires and high wind forecasts?
+      Find the overlap.
+    category: geospatial_ops
+    difficulty: hard
+    tier: 3
+    tags: [overlay, intersection, fire, weather]
+    expected_output_keywords: ["wildfire", "wind", "overlap"]
+
+  - id: earthquake_buffer_warnings
+    name: Earthquake buffer zone warnings
+    query: >
+      Find all recent earthquakes with magnitude > 4.0, create a 50km
+      buffer around each, and identify any weather warnings that fall
+      within those zones
+    category: geospatial_ops
+    difficulty: hard
+    tier: 3
+    tags: [buffer, spatial_join, seismic, weather]
+    expected_output_keywords: ["earthquake", "buffer", "warning"]
+
+  # ── Cross-source analysis ──────────────────────────────────────────
+
+  - id: california_fire_weather
+    name: California wildfire wind conditions
+    query: >
+      For each active wildfire in California, find the nearest weather
+      station's wind speed and temperature forecast. Which fires face
+      the worst wind conditions?
+    category: cross_source
+    difficulty: hard
+    tier: 4
+    tags: [multi_source, fire, weather, correlation]
+    expected_output_keywords: ["wildfire", "wind", "California"]

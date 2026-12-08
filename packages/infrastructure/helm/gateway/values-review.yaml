@@ -1,0 +1,46 @@
+# Review environment overrides for Fangorn Gateway
+# Enables observability and the external integration routes. Whether mlops ships
+# at all is the deployment profile, declared once in clusters/review/values.yaml
+# and layered over this file by the deploy.
+
+envoyProxy:
+  replicas: 2
+
+envoyService:
+  type: LoadBalancer
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+  # The source-IP allowlist is deliberately not here. It is owned by
+  # edge.sourceRanges in config/deployments/review.yaml and applied by the deploy
+  # script, so there is exactly one place the edge ACL can be set and no other
+  # environment can inherit it from this file.
+
+mlops:
+  enabled: true
+
+observability:
+  enabled: true
+
+roots:
+  esri:
+    servers:
+      - name: roots-geospatial-esri-1
+        routePath: esri-1
+      - name: roots-geospatial-esri-2
+        routePath: esri-2
+  ogc:
+    servers:
+      - name: roots-geospatial-ogc-usgs
+        routePath: ogc-usgs
+      - name: roots-geospatial-ogc-noaa
+        routePath: ogc-noaa
+  stac:
+    servers:
+      - name: roots-geospatial-stac
+        routePath: stac
+        port: 8000
+  openapi:
+    servers:
+      - name: roots-connectors-openapi
+        routePath: openapi
+        port: 8000

@@ -1,0 +1,90 @@
+{{/*
+PodDisruptionBudgets — bound how many replicas of a service go down at once.
+
+These are the graceful-consolidation counterpart to REMOVING
+karpenter.sh/do-not-disrupt from heavy/long-startup services. do-not-disrupt
+pins a node forever (Karpenter can never consolidate it), which is what left
+review envs unable to reclaim nodes. A PDB instead lets Karpenter drain a node
+for consolidation while guaranteeing it never takes down more than
+maxUnavailable replicas at once — combined with the global gracefulShutdown
+(preStop sleep + minReadySeconds) the drain is smooth and the service stays up.
+
+Emitted for each service with >1 replica. A PDB on a single-replica service
+(maxUnavailable: 1) would still allow its only pod to be evicted, so it adds no
+protection there — the do-not-disrupt removal simply lets those move, which is
+correct (a 1-replica MCP has to move to let its node drain).
+*/}}
+
+{{- /* Bespoke top-level Deployments. */}}
+{{- $services := list "warden" "xylem" "entmoot" "entmootWorker" "ui" }}
+{{- range $svc := $services }}
+{{- $config := index $.Values $svc }}
+{{- if and $config $config.enabled }}
+{{- /* Effective floor: an HPA-managed service has no static replicas field, so
+   its minimum is autoscaling.minReplicas; otherwise it's replicaCount/global. */}}
+{{- $replicas := $config.replicaCount | default ($.Values.global.replicaCount | default 1) }}
+{{- if ($config.autoscaling).enabled }}{{- $replicas = ($config.autoscaling).minReplicas | default 2 }}{{- end }}
+{{- if gt (int $replicas) 1 }}
+{{- $component := $svc }}
+{{- if eq $svc "entmootWorker" }}{{ $component = "entmoot-worker" }}{{- end }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "fangorn.fullname" $ }}-{{ $component }}
+  labels:
+    {{- include "fangorn.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "fangorn.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $component }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* Roots MCP servers — one PDB per server that runs >1 replica. Covers the
+   heavy DuckDB/Python MCPs (geospatial/analytics/kserve) that previously
+   carried do-not-disrupt: now Karpenter can consolidate their nodes, and the
+   PDB guarantees graceful, one-at-a-time replica turnover. */}}
+{{- $mlopsOn := include "fangorn.mlopsEnabled" $ }}
+{{- range $group := (list "esri" "ogc" "geospatial" "analytics" "location" "mlops" "kserve" "artifacts" "spatialAnalytics" "capabilities" "stac" "openapi" "textAnalysis") }}
+{{- /* Skip mlops-family groups when MLOps is off — matches the render gate in
+   mcp-servers.yaml so no PDB targets a server that isn't deployed. */}}
+{{- if and (not $mlopsOn) (has $group (list "mlops" "kserve" "capabilities")) }}
+{{- else }}
+{{- $groupCfg := index $.Values.roots $group }}
+{{- if $groupCfg }}
+{{- $groupDefaults := $groupCfg.defaults | default dict }}
+{{- range $server := ($groupCfg.servers | default list) }}
+{{- /* Match fangorn.mcpServer's replica resolution exactly: server > type
+   defaults > global. Reading only server+global (missing the type-level
+   default) under-counts and skips PDBs for servers that actually run >1. */}}
+{{- $replicas := $server.replicaCount | default ($groupDefaults.replicaCount | default ($.Values.global.replicaCount | default 1)) }}
+{{- /* Gate on fangorn.componentEnabled (components.yaml), the SAME gate
+   mcp-servers.yaml uses — NOT a per-server `enabled` field (roots servers don't
+   have one; $server.enabled is always nil). */}}
+{{- if and (include "fangorn.componentEnabled" (dict "root" $ "name" $server.name)) (gt (int $replicas) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "fangorn.fullname" $ }}-{{ $server.name }}
+  labels:
+    {{- include "fangorn.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $server.name }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "fangorn.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $server.name }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

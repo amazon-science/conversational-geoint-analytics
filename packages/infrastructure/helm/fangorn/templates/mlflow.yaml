@@ -1,0 +1,319 @@
+{{/*
+MLflow Tracking Server Deployment
+
+Deploys the MLflow tracking server with:
+- PostgreSQL backend store (shared fangorn database, mlflow schema)
+- S3 artifact store (same bucket as platform data)
+- Authentication via Envoy Gateway ext_authz (SecurityPolicy → Warden)
+
+MLflow is exposed on its native port. Envoy Gateway handles
+authentication before forwarding requests.
+*/}}
+
+{{- if (include "fangorn.mlopsEnabled" .) }}
+{{- $config := .Values.mlops.mlflow }}
+{{- $resetLockTimeout := required "mlops.mlflow.database.resetLockTimeout is required" $config.database.resetLockTimeout }}
+{{- if not (regexMatch "^[1-9][0-9]*(ms|s|min)$" (toString $resetLockTimeout)) }}
+{{- fail (printf "mlops.mlflow.database.resetLockTimeout must be a positive number followed by ms, s or min, got %q" (toString $resetLockTimeout)) }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fangorn.fullname" . }}-mlflow
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mlflow
+spec:
+  replicas: {{ $config.replicaCount | default 1 }}
+  {{- include "fangorn.deployStrategy" . | nindent 2 }}
+  {{- include "fangorn.minReadySeconds" . | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "fangorn.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: mlflow
+  template:
+    metadata:
+      labels:
+        {{- include "fangorn.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: mlflow
+      {{- with $config.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with include "fangorn.imagePullSecrets" . }}{{ . | nindent 6 }}{{- end }}
+      {{- with (include "fangorn.serviceAccountName" .) }}
+      serviceAccountName: {{ . }}
+      {{- end }}
+      {{- with $config.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: db-upgrade
+          image: {{ include "fangorn.pythonImage" (dict "root" . "config" $config) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          # PATH=/app/.venv/bin:$PATH (set in the Dockerfile prod stage) makes
+          # ``python`` resolve to the project venv interpreter, which has the
+          # third-party deps installed.
+          command: ["python", "-c"]
+          # `mlflow db upgrade` only runs Alembic migrations and fails on fresh
+          # databases where tables don't exist yet (mlflow/mlflow#2113, #2444).
+          # _initialize_tables does create-then-migrate. No public equivalent
+          # exists — verify this still works when upgrading MLflow.
+          # See also: mlflow/mlflow#16798, mlflow/mlflow#21973
+          args:
+            - |
+              import os, sqlalchemy
+              from mlflow.store.db.utils import _initialize_tables
+
+              engine = sqlalchemy.create_engine(os.environ["MLFLOW_BACKEND_STORE_URI"])
+              try:
+                  _initialize_tables(engine)
+              except Exception as exc:
+                  # A newer MLflow left an Alembic head this image cannot downgrade.
+                  reset = os.environ.get("MLFLOW_RESET_ON_MIGRATION_CONFLICT") == "true"
+                  if not (reset and "Can't locate revision" in str(exc)):
+                      raise
+                  print(f"MLflow schema reset triggered by: {exc!r}", flush=True)
+                  with engine.begin() as conn:
+                      conn.execute(sqlalchemy.text("SET LOCAL lock_timeout = {{ $resetLockTimeout | squote }}"))
+                      # current_schema() is the session's search_path (mlflow), not public.
+                      owned = conn.execute(sqlalchemy.text(
+                          "SELECT schemaname, tablename FROM pg_tables"
+                          " WHERE schemaname = current_schema() AND tableowner = current_user"
+                      )).all()
+                      quote = conn.dialect.identifier_preparer.quote_identifier
+                      for schema, table in owned:
+                          conn.execute(sqlalchemy.text(
+                              f"DROP TABLE IF EXISTS {quote(schema)}.{quote(table)} CASCADE"
+                          ))
+                  print("MLflow schema dropped; rebuilding store", flush=True)
+                  _initialize_tables(engine)
+                  print("MLflow schema reset complete; store rebuilt from scratch", flush=True)
+          env:
+            {{- if .Values.database.iamAuth }}
+            {{- include "fangorn.postgresDsnEnv" (dict "root" . "var" "MLFLOW_BACKEND_STORE_URI" "user" "mlflow_user" "plugin" "rds_iam") | nindent 12 }}
+            {{- include "fangorn.awsEnv" (dict "root" .) | nindent 12 }}
+            {{- else if $config.database.secretName }}
+            - name: MLFLOW_BACKEND_STORE_URI
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $config.database.secretName }}
+                  key: POSTGRES_DSN
+            {{- end }}
+            {{- if eq (toString $config.database.resetOnMigrationConflict) "true" }}
+            - name: MLFLOW_RESET_ON_MIGRATION_CONFLICT
+              value: "true"
+            {{- end }}
+            {{- with include "fangorn.extraEnv" . }}{{ . | nindent 12 }}{{- end }}
+          {{- with (include "fangorn.extraVolumeMounts" . | trim) }}
+          volumeMounts:
+            {{- . | nindent 12 }}
+          {{- end }}
+      containers:
+        - name: mlflow
+          image: {{ include "fangorn.pythonImage" (dict "root" . "config" $config) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command: {{ toYaml $config.command | nindent 12 }}
+          args:
+          {{- if $config.args }}
+            {{- toYaml $config.args | nindent 12 }}
+          {{- end }}
+          {{- if .Values.objectStorage.bucket }}
+            - "--default-artifact-root"
+            - "s3://{{ .Values.objectStorage.bucket }}/mlflow"
+          {{- end }}
+          ports:
+            - name: mlflow-internal
+              containerPort: {{ $config.port }}
+              protocol: TCP
+          env:
+            {{- range $key, $value := $config.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- /* Disable huey-based job scheduler — it uses SQLite internally
+                   and crashes under memory pressure (sqlite3.OperationalError:
+                   database is locked). We only use MLflow as a registry. */}}
+            - name: MLFLOW_SERVER_ENABLE_JOB_EXECUTION
+              value: "false"
+            {{- /* S3 artifact store bucket */}}
+            - name: MLFLOW_S3_BUCKET
+              value: {{ .Values.objectStorage.bucket | quote }}
+            {{- /* AWS environment variables */}}
+            {{- include "fangorn.awsEnv" (dict "root" .) | nindent 12 }}
+            {{- /* Database DSN — a passwordless proxy DSN with the rds_iam
+                   SQLAlchemy plugin under IAM auth (MLflow mints a token per
+                   connection; AWS_DEFAULT_REGION comes from awsEnv above), the
+                   db-init-generated credential secret otherwise. */}}
+            {{- if .Values.database.iamAuth }}
+            {{- include "fangorn.postgresDsnEnv" (dict "root" . "var" "MLFLOW_BACKEND_STORE_URI" "user" "mlflow_user" "plugin" "rds_iam") | nindent 12 }}
+            {{- else if $config.database.secretName }}
+            - name: MLFLOW_BACKEND_STORE_URI
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $config.database.secretName }}
+                  key: POSTGRES_DSN
+            {{- end }}
+            {{- include "fangorn.awsCredentialsEnv" $config.awsCredentials | nindent 12 }}
+            {{- include "fangorn.caBundleEnv" . | nindent 12 }}
+            {{- with include "fangorn.extraEnv" . }}{{ . | nindent 12 }}{{- end }}
+          {{- if or (.Values.global.caBundle).secretName .Values.global.extraVolumeMounts }}
+          volumeMounts:
+            {{- include "fangorn.caBundleVolumeMount" . | nindent 12 }}
+            {{- with include "fangorn.extraVolumeMounts" . }}{{ . | nindent 12 }}{{- end }}
+          {{- end }}
+          # `mlflow server` takes ~55s to bind on a warm local cluster, so a
+          # 10s initial delay logged ~8 "Startup probe failed: connection
+          # refused" warnings on EVERY cold start — routinely mistaken for the
+          # cause of a failed deploy. Start probing after it plausibly could be
+          # up; the total budget is unchanged (45 + 24×5 = 165s, was 160s).
+          startupProbe:
+            httpGet:
+              path: /
+              port: mlflow-internal
+            initialDelaySeconds: 45
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            httpGet:
+              path: /
+              port: mlflow-internal
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /
+              port: mlflow-internal
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          {{- include "fangorn.preStopHook" . | nindent 10 }}
+          resources:
+            {{- toYaml $config.resources | nindent 12 }}
+      {{- if or (.Values.global.caBundle).secretName .Values.global.extraVolumes }}
+      volumes:
+        {{- include "fangorn.caBundleVolume" . | nindent 8 }}
+        {{- with include "fangorn.extraVolumes" . }}{{ . | nindent 8 }}{{- end }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fangorn.fullname" . }}-mlflow
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mlflow
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ $config.port }}
+      targetPort: mlflow-internal
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "fangorn.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: mlflow
+---
+{{/*
+NetworkPolicy for the MLflow tracking server.
+
+MLflow only needs to reach:
+- PostgreSQL (backend store for experiments, runs, model registry)
+- S3 via HTTPS (artifact store for model binaries, metrics)
+- DNS (endpoint resolution)
+
+It accepts inbound traffic on the native MLflow port from:
+- Platform services (roots-mlops-training MCP server)
+- Envoy gateway proxy (authenticated by ext_authz SecurityPolicy)
+- Training Job pods (training jobs in fangorn-mlops)
+*/}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fangorn.fullname" . }}-mlflow
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mlflow
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fangorn.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: mlflow
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow inbound from platform namespace (roots-mlops-training MCP server)
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+      ports:
+        - protocol: TCP
+          port: {{ $config.port }}
+    # Allow inbound from Envoy gateway proxy (cross-namespace)
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: fangorn-gateway
+      ports:
+        - protocol: TCP
+          port: {{ $config.port }}
+    # Allow inbound from training Job pods (same namespace now)
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: {{ $config.port }}
+  egress:
+    # DNS resolution
+    - to: []
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # HTTPS to S3 (artifact store)
+    - to: []
+      ports:
+        - protocol: TCP
+          port: 443
+    # PostgreSQL (backend store — cross-namespace to fangorn-platform)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: postgresql
+      ports:
+        - protocol: TCP
+          port: {{ .Values.database.port | default 5432 }}
+    {{- /*
+      Managed Postgres (RDS/Aurora, reached through the proxy endpoint) sits
+      OUTSIDE the cluster, so the podSelector above cannot match it.
+      `database.host` is the same discriminator the scheduler and grant-reaper
+      rules use: empty on local dev, set in AWS envs.
+    */}}
+    {{- if .Values.database.host }}
+    - to:
+        - ipBlock:
+            cidr: "0.0.0.0/0"
+      ports:
+        - protocol: TCP
+          port: {{ .Values.database.port | default 5432 }}
+    {{- end }}
+    {{- /*
+      The db-upgrade init container and the server both mint an RDS IAM auth
+      token per connection, so they need the credential endpoint.
+    */}}
+    {{- include "fangorn.awsCredentialEgress" . | nindent 4 }}
+{{- end }}

@@ -1,0 +1,402 @@
+# Review environment overrides — static config not sourced from SSM.
+#
+# Applied as a Helm values overlay by .helm-deploy-fangorn:
+#   helm upgrade fangorn ... -f /tmp/values.yaml -f clusters/review/values.yaml
+#
+# Review envs are lightweight: no Flink/Spark data pipelines, no external
+# MCP servers. Only core platform services run.
+
+# Deployment profile — opt back in to mlops. config/components.yaml defaults it
+# OFF; the review verify suites deploy and invoke ISVCs, so review needs it on.
+# streaming stays off, matching flinkStreaming/sparkCompaction below.
+features:
+  mlops: {enabled: true}
+
+# Karpenter — NodePools managed by the fangorn chart
+# consolidateAfter raised to 15m to avoid disrupting CI test runs
+karpenter:
+  enabled: true
+  nodePools:
+    memory-optimized:
+      enabled: true
+      limits: {}
+      disruption:
+        consolidationPolicy: WhenEmptyOrUnderutilized
+        consolidateAfter: "15m"
+        budgets:
+          - nodes: "10%"
+
+# CORS — review uses NLB hostname (no custom domain), allow all origins
+cors:
+  allowAll: true
+
+# Review envs run over HTTP (no TLS on NLB). FANGORN_LOCAL_DEV disables
+# secure-only cookie enforcement and production SSL requirements so that
+# session seeding works for Playwright E2E tests over plain HTTP.
+warden:
+  env:
+    WARDEN_DEBUG: "true"
+    # Match integ's pool sizing (default is 10). With warden now at 2 CPU and an
+    # HPA ceiling of 8 replicas, 15 conns/replica gives each pod headroom for
+    # concurrent /authorize load; 8×15=120 is far under Postgres max_connections
+    # (~1710 observed).
+    WARDEN_DB_POOL_SIZE: "15"
+  # Vend service tokens via Kubernetes TokenReview so the script scheduler +
+  # worker authenticate with their projected ServiceAccount tokens (no IdP
+  # client secret). Provider-agnostic — works under Cognito here. Required for
+  # the scheduled-execution capability test (capability+llm) to pass on MR
+  # pipelines, which verify against a review environment.
+  serviceToken:
+    enabled: true
+    # Run the worker on the SHARED platform account, not its own.
+    #
+    # The dedicated account is the right end state — it gives Warden a distinct
+    # TokenReview subject to scope on. What it needs is AWS credentials: the
+    # worker calls Bedrock on every chat turn, and a service account with no
+    # credentials fails every turn with NoCredentialsError (which previously took
+    # out all LLM verify jobs).
+    #
+    # Under Pod Identity, credentials come from an association that maps
+    # (namespace, service account) -> role, so a dedicated account needs its own
+    # association in eks-stack.ts. Until that exists, the worker runs on the
+    # account that already has one, and the allowlist below must name the SAME
+    # account or TokenReview rejects it.
+    workerServiceAccountName: fangorn-platform
+    allowedAccounts:
+      - system:serviceaccount:fangorn-platform:fangorn-platform
+      - system:serviceaccount:fangorn-platform:fangorn-script-scheduler
+    accountScopes:
+      system:serviceaccount:fangorn-platform:fangorn-platform:
+        - worker:execute
+  # Warden is the platform's universal authorization chokepoint — Envoy
+  # ext-authz calls it on EVERY request, and every integration-test fixture
+  # calls /authorize — and each call does CPU-heavy RS256 JWT verification.
+  # At the previous 500m hard cap it CPU-throttled under a pipeline's
+  # concurrent auth load (cgroup nr_throttled climbing), which starved the
+  # async event loop so badly that even the static /health liveness probe
+  # timed out → kubelet SIGKILL (exit 137, NOT OOM) → one replica flapped →
+  # the round-robin Service sent ~half of all platform auth to a dead pod →
+  # the 503/504 cascade across the warden/xylem/mlops suites.
+  # Postgres was idle throughout (active=1 of 1710) — the bottleneck was CPU,
+  # not the DB or memory.
+  #
+  # Fix: give the auth path real CPU headroom, and KEEP requests==limits — the
+  # #437 anti-overcommit policy is correct (the *number* was the bug, not the
+  # policy), AND an HPA measures CPU utilization against the REQUEST: a low
+  # request + CPU target would hair-trigger scale-out on trivial load. With
+  # request==limit==2000m the 70% target scales at a meaningful ~1.4 cores.
+  # 2 cores lets concurrent RS256 verification run without throttling. Local
+  # k3s is untouched (its warden block sets no resources; this overlay is not
+  # applied to the local deploy path).
+  resources:
+    requests:
+      cpu: "2000m"
+      memory: "512Mi"
+    limits:
+      cpu: "2000m"
+      memory: "512Mi"
+  # Explicit floor of 3 so a single flapping/restarting pod never drops the
+  # auth path below quorum on the round-robin Service (base global.replicaCount
+  # is 2; the HPA below can scale further under concurrent-pipeline load).
+  replicaCount: 3
+  # Horizontal autoscaling for concurrent integration suites on EKS. Rendered
+  # only where autoscaling.enabled is true (this review overlay) — never local,
+  # where no HPA template is emitted. Scales out on sustained CPU and back down
+  # when the pipeline finishes so idle review envs don't hold extra pods.
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 8
+    targetCPUUtilizationPercentage: 70
+
+# Run the script scheduler in review so the scheduled-execution capability test
+# exercises a deployed scheduler end-to-end on every MR pipeline.
+scriptScheduler:
+  enabled: true
+
+ui:
+  env:
+    FANGORN_LOCAL_DEV: "true"
+    ENABLE_TEST_SEED: "true"
+    # JWT_SECRET is sourced from fangorn-auth-secrets (see envFromSecrets below),
+    # backed by the auth-secrets ExternalSecret in platform.yaml. Not a committed
+    # literal — a committed session-signing key is forgeable by anyone with repo
+    # access, and review is a network-reachable deployed env on every MR.
+    # TEST_SEED_SECRET comes from fangorn-test-seed-secret (envFromSecrets
+    # below), projected by platform-test-seed-secrets.yaml from the CDK secret.
+  # This overlay REPLACES the envFromSecrets list from values.yaml.tpl (Helm does
+  # not merge lists), so JWT_SECRET must be re-listed here or it is dropped.
+  envFromSecrets:
+    - name: JWT_SECRET
+      secretName: fangorn-auth-secrets
+      key: JWT_SECRET
+    - name: WARDEN_SERVICE_CLIENT_ID
+      secretName: fangorn-test-client-secrets
+      key: admin_client_id
+    - name: WARDEN_SERVICE_CLIENT_SECRET
+      secretName: fangorn-test-client-secrets
+      key: admin_client_secret
+    - name: TEST_SEED_SECRET
+      secretName: fangorn-test-seed-secret
+      key: TEST_SEED_SECRET
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+# entmoot: autoscale the agent-orchestration hot path (#570). Same reasoning as
+# warden above — keep requests==limits (#437), because a CPU HPA measures
+# utilization against the REQUEST. A low request (250m) + 70% target would
+# hair-trigger scale-out at ~175m — under trivial load — and fight the
+# autoscaler. request==limit==2000m makes the 70% target scale at ~1.4 cores.
+entmoot:
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  resources:
+    requests:
+      cpu: "2000m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "1Gi"
+  openaiCompatible:
+    modelIds: ["llama3.2-3b"]
+    probeReadTimeout: 240
+    apiKeySecret:
+      name: litellm-dev-secret
+      key: master-key
+
+entmootWorker:
+  resources:
+    requests:
+      cpu: "3000m"
+      memory: "3Gi"
+    limits:
+      cpu: "3000m"
+      memory: "3Gi"
+
+# Flink and Spark disabled — no Kafka access from review accounts
+flinkStreaming:
+  enabled: false
+
+sparkCompaction:
+  enabled: false
+
+# Observability — same collector endpoint across all envs
+observability:
+  enabled: true
+  otelEndpoint: "http://otel-collector.fangorn-observability.svc.cluster.local:4317"
+
+mlops:
+  enabled: true
+  mlflow:
+    database:
+      # Ephemeral, shared review slots persist their DB across deploys, so a
+      # Renovate MLflow bump on one branch can leave a newer Alembic head the
+      # next branch's image can't migrate. Self-heal by resetting the MLflow
+      # schema on that specific conflict. Safe here: review data is disposable.
+      resetOnMigrationConflict: true
+    resources:
+      requests:
+        cpu: "1000m"
+        memory: "2Gi"
+      limits:
+        cpu: "1000m"
+        memory: "2Gi"
+
+roots:
+  esri:
+    servers:
+      - name: roots-geospatial-esri-1
+        displayName: "ESRI Server 1"
+        routePath: esri-1
+        waitTimeout: 120
+        env:
+          ROOTS_ESRI_SERVER_NAME: roots-geospatial-esri-1
+          # services_endpoint kept for diagnostics, but service_urls below
+          # bypasses the directory crawl. The Esri Living Atlas org's
+          # directory listing is gated to anonymous callers and returns
+          # services: [] — individual FeatureServer URLs remain public.
+          ROOTS_ESRI_SERVICES_ENDPOINT: https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/
+          ROOTS_ESRI_SERVICE_URLS: >-
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/USGS_Seismic_Data_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/USA_Wildfires_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/Active_Hurricanes_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/Recent_Hurricanes_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/ASAM_events_V1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/NWS_Watches_Warnings_v1/FeatureServer,
+            https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/Air_Quality_PM25_Latest_Results/FeatureServer
+          ROOTS_ESRI_TRANSPORT: streamable-http
+          ROOTS_ESRI_HOST: "0.0.0.0"
+          OTEL_SERVICE_NAME: roots-esri-1
+
+      - name: roots-geospatial-esri-2
+        displayName: "ESRI Server 2"
+        routePath: esri-2
+        waitTimeout: 120
+        env:
+          ROOTS_ESRI_SERVER_NAME: roots-geospatial-esri-2
+          ROOTS_ESRI_SERVICES_ENDPOINT: https://mapservices.weather.noaa.gov/vector/rest/services/
+          ROOTS_ESRI_TRANSPORT: streamable-http
+          ROOTS_ESRI_HOST: "0.0.0.0"
+          OTEL_SERVICE_NAME: roots-esri-2
+
+  ogc:
+    servers:
+      - name: roots-geospatial-ogc-usgs
+        displayName: "USGS National Map (Transportation)"
+        routePath: ogc-usgs
+        waitTimeout: 120
+        env:
+          ROOTS_OGC_SERVER_NAME: roots-geospatial-ogc-usgs
+          # 2026-06-26: the USGS govunits WFS (.../govunits/MapServer/WFSServer)
+          # began returning HTTP 400 — a per-MapServer breakage, NOT a host
+          # outage. Other services on the same host are healthy, so we stay on
+          # USGS National Map and use the transportation service (8 US layers:
+          # Interstate, US_Route, Railroad, ...). Restore govunits when it
+          # recovers. See docs/investigations/2026-06-26-usgs-wfs-outage.md
+          ROOTS_OGC_WFS_URL: https://carto-wfs.nationalmap.gov/arcgis/services/transportation/MapServer/WFSServer
+          ROOTS_OGC_TRANSPORT: streamable-http
+          ROOTS_OGC_HOST: "0.0.0.0"
+          OTEL_SERVICE_NAME: roots-ogc-usgs
+
+      - name: roots-geospatial-ogc-noaa
+        displayName: "NOAA Weather Hazards"
+        routePath: ogc-noaa
+        waitTimeout: 120
+        env:
+          ROOTS_OGC_SERVER_NAME: roots-geospatial-ogc-noaa
+          ROOTS_OGC_WFS_URL: https://opengeo.ncep.noaa.gov/geoserver/wwa/hazards/wfs
+          # Akamai caches NOAA's pages ~2 min; read past it (see roots/ogc README)
+          ROOTS_OGC_WFS_BYPASS_CDN_CACHE: "true"
+          ROOTS_OGC_TRANSPORT: streamable-http
+          ROOTS_OGC_HOST: "0.0.0.0"
+          OTEL_SERVICE_NAME: roots-ogc-noaa
+        # 1Gi, not the 512Mi OGC default: NOAA hazard polygons are dense
+        # (~3M vertices / 60 MB GeoJSON per 1,000 features); 512Mi OOMs under
+        # concurrent whole-world queries. Requests = limits.
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "250m"
+
+  textAnalysis:
+    servers:
+      - name: roots-text-documents
+        displayName: "Text Analysis"
+        routePath: text-analysis
+        port: 8000
+        waitTimeout: 60
+        env:
+          ROOTS_TEXT_ANALYSIS_SERVER_NAME: roots-text-documents
+          ROOTS_TEXT_ANALYSIS_HOST: "0.0.0.0"
+          ROOTS_TEXT_ANALYSIS_PORT: "8000"
+          ROOTS_TEXT_ANALYSIS_S3_PREFIX: xylem
+          OTEL_SERVICE_NAME: roots-text-documents
+
+  stac:
+    servers:
+      - name: roots-geospatial-stac
+        displayName: "STAC Catalog (Earth Search)"
+        routePath: stac
+        port: 8000
+        waitTimeout: 60
+        env:
+          ROOTS_STAC_SERVER_NAME: roots-geospatial-stac
+          ROOTS_STAC_HOST: "0.0.0.0"
+          ROOTS_STAC_PORT: "8000"
+          ROOTS_STAC_S3_PREFIX: xylem
+          ROOTS_STAC_CATALOG_URL: "https://earth-search.aws.element84.com/v1"
+          OTEL_SERVICE_NAME: roots-geospatial-stac
+
+  openapi:
+    servers:
+      - name: roots-connectors-openapi
+        displayName: "Petstore (OpenAPI demo)"
+        routePath: openapi
+        port: 8000
+        waitTimeout: 60
+        env:
+          ROOTS_OPENAPI_SERVER_NAME: roots-connectors-openapi
+          ROOTS_OPENAPI_HOST: "0.0.0.0"
+          ROOTS_OPENAPI_PORT: "8000"
+          ROOTS_OPENAPI_S3_PREFIX: xylem
+          ROOTS_OPENAPI_SPEC_URL: "https://petstore3.swagger.io/api/v3/openapi.json"
+          ROOTS_OPENAPI_BASE_URL_OVERRIDE: "https://petstore3.swagger.io/api/v3"
+          ROOTS_OPENAPI_AUTH_TYPE: "none"
+          ROOTS_OPENAPI_INCLUDE_METHODS: "get"
+          OTEL_SERVICE_NAME: roots-connectors-openapi
+
+# =============================================================================
+# High Availability — review runs CI integration tests; services must survive
+# node consolidation without downtime.
+# =============================================================================
+global:
+  replicaCount: 2
+
+xylem:
+  # No karpenter.sh/do-not-disrupt — xylem runs 2 replicas and already has a
+  # PodDisruptionBudget (maxUnavailable: 1), so consolidation can drain one
+  # replica's node while the other serves. do-not-disrupt here only pinned the
+  # node and contradicted the PDB.
+  resources:
+    requests:
+      cpu: "4000m"
+      memory: "10Gi"
+    limits:
+      cpu: "4000m"
+      memory: "10Gi"
+
+
+valkey:
+  mode: aws
+
+# =============================================================================
+# OpenAI-compatible LLM path — self-hosted model via Ollama + LiteLLM
+# =============================================================================
+ollama:
+  enabled: true
+  model: "llama3.2:3b"
+  # AWS Deployments need requests==limits for this fixed single replica (not
+  # HPA-managed); the chart's requests < limits default is a k3s-only allowance.
+  resources:
+    requests:
+      memory: "6Gi"
+      cpu: "2000m"
+    limits:
+      memory: "6Gi"
+      cpu: "2000m"
+
+litellm:
+  enabled: true
+  config: |
+    model_list:
+      - model_name: llama3.2-3b
+        litellm_params:
+          model: openai/llama3.2:3b
+          api_base: http://fangorn-ollama:11434/v1
+          api_key: "ollama"  # pragma: allowlist secret
+          request_timeout: 600
+    litellm_settings:
+      drop_params: true
+      callbacks: ["otel"]
+  envFromSecret:
+    name: litellm-dev-secret
+    keys:
+      - { env: LITELLM_MASTER_KEY, key: master-key }
+  extraEgress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: ollama
+      ports:
+        - { protocol: TCP, port: 11434 }

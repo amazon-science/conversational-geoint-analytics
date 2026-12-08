@@ -1,0 +1,46 @@
+{{- if .Values.karpenter.enabled }}
+{{- range $name, $pool := .Values.karpenter.nodePools }}
+{{- if $pool.enabled }}
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "fangorn.labels" $ | nindent 4 }}
+spec:
+  {{- if eq (kindOf $pool.limits) "map" }}
+  {{- if $pool.limits }}
+  limits:
+    {{- toYaml $pool.limits | nindent 4 }}
+  {{- else }}
+  {{- /* Empty limits map means "unlimited" — EKS Auto Mode injects restrictive
+         defaults when the field is absent, so we must render an explicit block
+         with values high enough to never constrain scaling. */}}
+  limits:
+    cpu: "1000"
+    memory: 4096Gi
+  {{- end }}
+  {{- else }}
+  limits:
+    cpu: "96"
+    memory: 384Gi
+  {{- end }}
+  disruption:
+    consolidationPolicy: {{ $pool.disruption.consolidationPolicy | default "WhenEmptyOrUnderutilized" }}
+    consolidateAfter: {{ $pool.disruption.consolidateAfter | default "30s" | quote }}
+    budgets:
+      {{- toYaml ($pool.disruption.budgets | default (list (dict "nodes" "10%"))) | nindent 6 }}
+  template:
+    metadata: {}
+    spec:
+      expireAfter: {{ $pool.expireAfter | default "336h" | quote }}
+      nodeClassRef:
+        group: {{ $pool.nodeClassRef.group | default "eks.amazonaws.com" }}
+        kind: {{ $pool.nodeClassRef.kind | default "NodeClass" }}
+        name: {{ $pool.nodeClassRef.name | default "default" }}
+      requirements:
+        {{- toYaml $pool.requirements | nindent 8 }}
+{{- end }}
+{{- end }}
+{{- end }}

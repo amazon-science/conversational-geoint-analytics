@@ -1,0 +1,247 @@
+# Set on the Envoy proxy pod. See "Pod settings for every workload" in
+# docs/deployment/configuration-reference.md.
+global:
+  imagePullSecrets: []
+  # Registry the proxy image is pulled from, as in the other charts.
+  imageRegistry: ""
+
+# Gateway configuration
+gateway:
+  className: eg
+  port: 3000
+  # Hostname for the gateway (used by ExternalDNS for automatic DNS record creation)
+  # Set to your domain, e.g., "fangorn.example.com"
+  hostname: ""
+  # Where edge TLS terminates. The 443 listener exists for every value except
+  # `none`, hostname or not.
+  #   none  — no edge TLS. Only the `port` listener above. The chart default, so
+  #           a local k3s render stays HTTP-only with no configuration.
+  #   nlb   — the load balancer terminates TLS (it holds the ACM certificate) and
+  #           forwards plain HTTP to the 443 listener.
+  #   envoy — the load balancer passes TLS through; the 443 listener terminates
+  #           it, presenting `tlsSecretName`. The private key never leaves the
+  #           cluster.
+  # AWS deploys set this from the environment's edge contract (see
+  # scripts/helm-deploy-gateway.sh), and that --set stays authoritative. A
+  # terminating environment SHOULD also declare its termination in its own values
+  # file, matching the contract, so a helm upgrade run outside that script keeps
+  # its 443 listener instead of silently falling back to this `none` default.
+  tlsTermination: none
+  # Name of the Kubernetes TLS secret (cert + key) Envoy presents when
+  # tlsTermination is envoy. You create and rotate it; the chart only names it.
+  # See docs/deployment/edge-tls.md for the rotation procedure.
+  tlsSecretName: ""
+
+# DNS configuration for ExternalDNS
+dns:
+  # Enable ExternalDNS annotations on the Gateway
+  enabled: false
+
+# Envoy proxy deployment configuration
+envoyProxy:
+  replicas: 1
+  # Full data-plane image; wins when set. Empty = <global.imageRegistry>/
+  # <repository>:<tag> when global.imageRegistry is set, else the controller's
+  # own upstream default (docker.io), which is correct for local k3s. Without one
+  # of the two the proxy pulls from Docker Hub regardless of what
+  # install-operators.sh pinned, so the gateway cannot start in a region with no
+  # public egress.
+  image: ""
+  repository: envoyproxy/envoy
+  # Kept in step with ENVOY_PROXY_IMAGE_VERSION by scripts/sync-derived-versions.py.
+  tag: "distroless-v1.40.2"
+
+# Envoy proxy service configuration
+envoyService:
+  # ClusterIP: reachable only inside the cluster. LoadBalancer gets an NLB on
+  # EKS and binds the node's ports through ServiceLB on k3s (values-local.yaml).
+  type: ClusterIP
+  # Annotations for AWS NLB (only used when type: LoadBalancer)
+  annotations: {}
+  # CIDRs allowed to reach the NLB (sets spec.loadBalancerSourceRanges on the Service).
+  # When non-empty, EKS Auto NLB restricts inbound traffic to these source IPs.
+  #
+  # Do NOT set this in a per-environment values file. It is owned by
+  # edge.sourceRanges in config/deployments/<env>.yaml, which the deploy script
+  # reads off the resolved edge contract and passes as --set. One source of truth
+  # for the edge ACL is what keeps an environment from inheriting another's.
+  loadBalancerSourceRanges: []
+  # Example AWS NLB annotations:
+  #   service.beta.kubernetes.io/aws-load-balancer-type: external
+  #   service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+  #   service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+  #   service.beta.kubernetes.io/aws-load-balancer-eip-allocations: "eipalloc-xxx,eipalloc-yyy"
+  #   service.beta.kubernetes.io/aws-load-balancer-ssl-cert: "arn:aws:acm:..."
+  #   service.beta.kubernetes.io/aws-load-balancer-ssl-ports: "443"
+  #   service.beta.kubernetes.io/aws-load-balancer-ssl-negotiation-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+
+# Backend service references
+platform:
+  namespace: fangorn-platform
+  # servicePrefix is the Helm release name prefix for services
+  # e.g., if release is "fangorn", services are "fangorn-xylem", "fangorn-warden", etc.
+  servicePrefix: fangorn
+  services:
+    xylem:
+      port: 8000
+    entmoot:
+      port: 8020
+    warden:
+      port: 8010
+    ui:
+      port: 3000
+
+# =============================================================================
+# Roots MCP Servers - Data-Driven Configuration
+# =============================================================================
+# This section mirrors the fangorn chart's roots structure for HTTPRoute generation.
+# Each server type has a servers list with routing configuration.
+# Server instances require: name
+# Optional: enabled, routePath, port
+#
+# IMPORTANT: External integrations (ESRI, OGC) are defined per-environment in
+# environment-specific values files, NOT here. Only internal services belong in base.
+#
+# The HTTPRoute template iterates over these lists to generate routes.
+#
+# Per-server enablement comes from packages/infrastructure/config/components.yaml
+# (passed via `-f`); whether any roots HTTPRoute renders at all is gated by
+# roots.exposeDirectRoutes below. This file only defines the routing shape
+# (name, routePath, port) for enabled servers.
+# =============================================================================
+roots:
+  # Publish /roots/<routePath> on the gateway. Off: a direct route lets a caller
+  # hand roots any dataset location, bypassing Xylem's resolution. Xylem reaches
+  # roots on in-cluster service URLs, so the platform needs none of these. Turn
+  # on only for a dev/load-test cluster that calls roots servers directly.
+  exposeDirectRoutes: false
+
+  # ---------------------------------------------------------------------------
+  # ESRI ArcGIS MCP Servers (External Integration)
+  # ---------------------------------------------------------------------------
+  # External integrations are defined per-environment
+  esri:
+    servers: []
+
+  # ---------------------------------------------------------------------------
+  # OGC WFS/WMS MCP Servers (External Integration)
+  # ---------------------------------------------------------------------------
+  # External integrations are defined per-environment
+  ogc:
+    servers: []
+
+  # ---------------------------------------------------------------------------
+  # Geospatial Analytics MCP Server (Internal)
+  # ---------------------------------------------------------------------------
+  geospatial:
+    servers:
+      - name: roots-geospatial-geoprocessing
+        routePath: geospatial
+        port: 8000
+
+  # ---------------------------------------------------------------------------
+  # Analytics MCP Server (Internal)
+  # ---------------------------------------------------------------------------
+  analytics:
+    servers:
+      - name: roots-platform-analytics
+        routePath: analytics
+        port: 8000
+
+  # ---------------------------------------------------------------------------
+  # Location MCP Server (Internal - Amazon Location Service)
+  # ---------------------------------------------------------------------------
+  location:
+    servers:
+      - name: roots-geospatial-location
+        routePath: location
+        port: 8000
+
+  # ---------------------------------------------------------------------------
+  # Text Analysis MCP Server (External - Amazon Textract)
+  # ---------------------------------------------------------------------------
+  textAnalysis:
+    servers:
+      - name: roots-text-documents
+        routePath: text-analysis
+        port: 8000
+
+  # ---------------------------------------------------------------------------
+  # MLOps MCP Server (Internal - ML Lifecycle)
+  # ---------------------------------------------------------------------------
+  mlops:
+    servers:
+      - name: roots-mlops-training
+        routePath: mlops
+        port: 8000
+
+  # ---------------------------------------------------------------------------
+  # KServe Inference MCP Server (Internal - Runtime Model Inference)
+  # ---------------------------------------------------------------------------
+  kserve:
+    servers:
+      - name: roots-mlops-kserve
+        routePath: kserve
+        port: 8000
+
+  # ---------------------------------------------------------------------------
+  # Artifacts MCP Server (Internal - Document Artifacts)
+  # ---------------------------------------------------------------------------
+  artifacts:
+    servers:
+      - name: roots-platform-artifacts
+        routePath: artifacts
+        port: 8000
+  # ---------------------------------------------------------------------------
+  # Spatial Analytics MCP Server (Internal - Density, Tracks, Anomalies)
+  # ---------------------------------------------------------------------------
+  spatialAnalytics:
+    servers:
+      - name: roots-geospatial-spatial-analytics
+        routePath: spatial-analytics
+        port: 8000
+
+  # ---------------------------------------------------------------------------
+  # Capabilities MCP Server (invokable ML capabilities)
+  # ---------------------------------------------------------------------------
+  capabilities:
+    servers:
+      - name: roots-mlops-capabilities
+        routePath: capabilities
+        port: 8000
+        enabled: true
+
+  # ---------------------------------------------------------------------------
+  # STAC Catalog MCP Server (Dataset Discovery)
+  # ---------------------------------------------------------------------------
+  # Instances are defined per-environment, same as esri/ogc above. The fangorn
+  # chart already models stac this way (`roots.stac.servers: []` + per-overlay
+  # instances); hardcoding a route here made a base render emit an HTTPRoute
+  # with no matching Deployment.
+  stac:
+    servers: []
+
+  # ---------------------------------------------------------------------------
+  # Generic OpenAPI MCP Server
+  # ---------------------------------------------------------------------------
+  # Instances are defined per-environment (clusters/<env>/), same as stac above.
+  openapi:
+    servers: []
+
+# =============================================================================
+# MLOps — Master feature flag for ML lifecycle infrastructure
+# =============================================================================
+# Controls gateway routes for MLflow UI and roots-mlops-training MCP server.
+# Must match fangorn chart's mlops.enabled setting.
+mlops:
+  enabled: false
+  namespace: fangorn-mlops
+  mlflow:
+    port: 5000
+
+# =============================================================================
+# Observability — Grafana dashboard routing
+# =============================================================================
+observability:
+  enabled: false
+  namespace: fangorn-observability

@@ -1,0 +1,196 @@
+# Template environment Helm overrides — static config with no SSM source.
+#
+# Applied as a Helm values overlay by helm-deploy-fangorn.sh:
+#   helm upgrade fangorn ... -f <generated values.yaml.tpl> -f clusters/<env>/values.yaml
+#
+# Sizing and posture here mirror `integ` — a real multi-service environment
+# that runs CI and load tests — because that is the closest thing to a
+# production-shaped deployment we exercise continuously.
+#
+# Unlike integ, NOTHING here hardcodes an account, region, or domain. Auth URLs
+# and CORS origins derive from GATEWAY_URL in values.yaml.tpl, so this file is
+# portable as-is. Adjust resource sizing to your instance availability; leave
+# the rest alone unless you are changing the platform itself.
+
+# =============================================================================
+# Karpenter — NodePools managed by the fangorn chart
+# =============================================================================
+karpenter:
+  enabled: true
+  nodePools:
+    memory-optimized:
+      enabled: true
+      limits: {}
+      disruption:
+        consolidationPolicy: WhenEmptyOrUnderutilized
+        consolidateAfter: "15m"
+        budgets:
+          - nodes: "10%"
+
+# =============================================================================
+# High availability — survive node consolidation without downtime.
+# Drop to 1 for a smaller footprint at the cost of restart blips.
+# =============================================================================
+global:
+  replicaCount: 3
+
+# =============================================================================
+# Resource sizing.
+#
+# requests == limits deliberately: pods schedule by request and consume by
+# limit, so a busy node CPU-throttles all co-tenants — including unrelated
+# services — back into liveness-probe failure. Guaranteed QoS avoids that
+# cascade. A CPU HPA also measures against the REQUEST, so a low request with a
+# 70% target would hair-trigger scale-out under light load.
+# =============================================================================
+entmoot:
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  resources:
+    requests:
+      cpu: "2000m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "1Gi"
+
+entmootWorker:
+  resources:
+    requests:
+      cpu: "3000m"
+      memory: "3Gi"
+    limits:
+      cpu: "3000m"
+      memory: "3Gi"
+
+warden:
+  resources:
+    requests:
+      cpu: "4"
+      memory: "2Gi"
+    limits:
+      cpu: "4"
+      memory: "2Gi"
+  env:
+    WARDEN_DB_POOL_SIZE: "15"
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 8
+    targetCPUUtilizationPercentage: 70
+  # Vend service tokens via Kubernetes TokenReview so the script scheduler and
+  # worker authenticate with their projected ServiceAccount tokens — no IdP
+  # client secret. Provider-agnostic: the flow never calls the IdP, so it works
+  # identically under Cognito or Keycloak.
+  serviceToken:
+    enabled: true
+    # Pod Identity vends AWS credentials per (namespace, service account)
+    # association, and eks-stack.ts creates one for fangorn-platform only. A
+    # worker on its own account would get no credentials, so every Bedrock call
+    # fails with NoCredentialsError. Run it on the account that has an
+    # association; the allowlist below must match.
+    workerServiceAccountName: fangorn-platform
+    allowedAccounts:
+      - system:serviceaccount:fangorn-platform:fangorn-platform
+      - system:serviceaccount:fangorn-platform:fangorn-script-scheduler
+    accountScopes:
+      system:serviceaccount:fangorn-platform:fangorn-platform:
+        - worker:execute
+
+# Run the script scheduler so saved scripts execute on their schedules.
+scriptScheduler:
+  enabled: true
+
+xylem:
+  nodeSelector:
+    karpenter.sh/nodepool: memory-optimized
+  workers: 2
+  env:
+    XYLEM_DUCKDB_POOL_SIZE: "6"
+    XYLEM_DUCKDB_MEMORY_LIMIT_GB: "2"
+    XYLEM_DUCKDB_THREAD_LIMIT: "2"
+  # Sized for large geospatial scans. Reduce if your instance types are smaller;
+  # keep requests == limits whichever way you go.
+  resources:
+    requests:
+      cpu: "16"
+      memory: "40Gi"
+    limits:
+      cpu: "16"
+      memory: "40Gi"
+
+# =============================================================================
+# Cache — managed ElastiCache (endpoint comes from SSM), for both the
+# serverless and node-based cache.mode choices in the deployment config.
+#
+# The chart runs no Valkey of its own (valkey.mode is `aws` or `off`). An
+# in-cluster Valkey exists only locally — the fangorn-data chart's ValkeyCluster,
+# run by the Valkey Operator — and nothing wires it for a real cluster or from
+# the deployment config, so leave this as `aws`.
+# =============================================================================
+valkey:
+  mode: aws
+
+# =============================================================================
+# MLOps — model training and serving. Set enabled: false to skip the MLflow
+# and KServe footprint entirely.
+# =============================================================================
+mlops:
+  enabled: true
+  mlflow:
+    resources:
+      requests:
+        cpu: "1000m"
+        memory: "2Gi"
+      limits:
+        cpu: "1000m"
+        memory: "2Gi"
+
+# =============================================================================
+# Observability
+# =============================================================================
+observability:
+  enabled: true
+  otelEndpoint: "http://otel-collector.fangorn-observability.svc.cluster.local:4317"
+
+# =============================================================================
+# Roots MCP servers — external integrations.
+#
+# Every server below reaches a PUBLIC internet host. In an environment without
+# public egress, set `connectors.externalDataEnabled: false` in the deployment config;
+# the platform runs fully without them. To connect your own data sources
+# instead, see the bring-your-own-connector guide (roots/opensearch is a
+# config-driven template).
+#
+# The internal servers — geospatial, analytics, artifacts — are
+# enabled by config/components.yaml and reach nothing external.
+# =============================================================================
+roots:
+  analytics:
+    servers:
+      - name: roots-platform-analytics
+        displayName: "Analytics"
+        routePath: analytics
+        port: 8000
+        waitTimeout: 30
+        nodeSelector:
+          karpenter.sh/nodepool: memory-optimized
+        env:
+          ROOTS_ANALYTICS_SERVER_NAME: roots-platform-analytics
+          ROOTS_ANALYTICS_HOST: "0.0.0.0"
+          ROOTS_ANALYTICS_PORT: "8000"
+          ROOTS_ANALYTICS_S3_PREFIX: xylem
+          ROOTS_ANALYTICS_DUCKDB_POOL_SIZE: "3"
+          ROOTS_ANALYTICS_DUCKDB_MEMORY_LIMIT_GB: "16"
+          ROOTS_ANALYTICS_DUCKDB_THREAD_LIMIT: "6"
+          OTEL_SERVICE_NAME: roots-platform-analytics
+        resources:
+          requests:
+            memory: "72Gi"
+            cpu: "12"
+          limits:
+            memory: "72Gi"
+            cpu: "12"

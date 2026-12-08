@@ -1,0 +1,36 @@
+# Example certs manifest for NPE / CA-bundle deployment.
+#
+# Copy to `<spec>-certs.yaml` and drop the actual PEM files into the sibling
+# `certs/` directory (which is .gitignored — the private key must never be
+# committed). `<spec>` is the CLUSTER_SPEC (== TARGET for an environment that
+# owns its config, e.g. `highside-certs.yaml`; for the shared review fleet where
+# review1..N map to the `review` spec, use `review-certs.yaml`). A per-target
+# `<target>-certs.yaml` is also honoured and takes precedence when present. On
+# deploy, helm-deploy-fangorn.sh runs
+# materialize-certs.sh, which creates each secret below deterministically and
+# `immutable: true`, so a redeploy heals a clobbered/reset cert instead of
+# causing it. Run it standalone to preview:
+#
+#   packages/infrastructure/scripts/materialize-certs.sh \
+#     --manifest packages/infrastructure/config/deployments/highside-certs.yaml \
+#     --certs-dir packages/infrastructure/config/deployments/certs \
+#     --dry-run
+#
+# IMPORTANT: `secretName` here MUST match what the chart mounts —
+#   caBundle.secretName    == trust.caBundleSecretName (deployment config)
+#   clientCerts[].secretName == roots.<type>.servers[].clientCert.secretName
+# and the key names must match the chart's expectations (see the comments below).
+
+# Platform CA bundle — trusted by every pod (SSL_CERT_FILE / REQUESTS_CA_BUNDLE).
+caBundle:
+  secretName: npe-ca-bundle       # == trust.caBundleSecretName
+  file: ca.pem                    # path under --certs-dir
+  key: ca.pem                     # == global.caBundle.key (default ca.pem)
+
+# Per-connector mTLS client certs (NPE certs). One entry per connector instance.
+clientCerts:
+  - secretName: myapi-npe-cert    # == that server's clientCert.secretName
+    certFile: myapi.crt           # path under --certs-dir
+    keyFile: myapi.key
+    certKey: tls.crt              # == clientCert.certKey (default tls.crt)
+    keyKey: tls.key               # == clientCert.keyKey  (default tls.key)

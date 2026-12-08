@@ -1,0 +1,201 @@
+[project]
+name = "fangorn"
+version = "0.0.0"
+description = "Fangorn - Geospatial Intelligence Platform"
+readme = "README.md"
+requires-python = ">=3.11"
+
+# Code Quality Tools
+[tool.black]
+line-length = 79
+
+[tool.ruff]
+line-length = 88
+indent-width = 4
+exclude = [".venv", "ui/"]
+fix = true
+show-fixes = true
+
+[tool.ruff.lint]
+select = [
+    "E402",    # module level import not at top of file
+    "F",       # pyflakes (includes F401 for unused imports)
+    "I",       # isort
+    "W",       # pycodestyle warnings
+    "PLC0415", # import not at top of file
+]
+ignore = ["C408", "B905"]
+fixable = ["F401", "I001", "C419"]
+unfixable = []
+
+[tool.ruff.lint.isort]
+# Every first-party package lives in the ``fangorn`` namespace, spread over many
+# distribution directories (src/xylem/fangorn/xylem/, …) that ruff's ``src``
+# detection does not search, so name it.
+known-first-party = ["fangorn"]
+
+[tool.ruff.lint.flake8-import-conventions]
+# Names this repo has carried twice. `banned-aliases` can only name aliases
+# explicitly — it cannot express "never alias a first-party import" — so the
+# general rule lives in packages/tests/architecture/test_no_aliases_or_shims.py.
+# These entries exist so the specific ones flag in-editor rather than in CI.
+[tool.ruff.lint.flake8-import-conventions.banned-aliases]
+"fangorn.xylem.domain.services.catalogue.ObjectCatalogueService" = ["AgentDataStore"]
+"fangorn.heartwood.models.WorkspaceObject" = ["WorkspaceOutput"]
+"fangorn.heartwood.ToolInvocationResult" = ["InvokeToolResponse"]
+"fangorn.heartwood.exceptions.codes.ErrorCode" = ["EC"]
+"fangorn.roots.geospatial.science.prediction.metrics.ade" = ["compute_ade"]
+"fangorn.roots.geospatial.science.spatial.geo.bearing" = ["compute_bearing"]
+"fangorn.roots.geospatial.science.schema.resolve_col" = ["_resolve_col"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["PLC0415"]
+"**/test_*.py" = ["PLC0415"]
+"**/pipelines/components.py" = ["PLC0415"]  # KFP v2 requires imports inside component functions
+"**/__init__.py" = ["PLC0415"]  # deferred imports via __getattr__ are idiomatic
+"**/mcp/models.py" = ["PLC0415"]  # deferred import breaks circular dep with iceberg
+"**/models/xylem.py" = ["PLC0415"]  # deferred import breaks circular dep with iceberg
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"
+preview = true
+
+[tool.bandit]
+files = ".*\\.py$"
+args = ["-lll", "-ii"]
+exclude = "scripts"
+skips = [
+    "B105",  # hardcoded_password_string — FP on config field names (actual secrets use SecretStr)
+    "B110",  # try_except_pass — intentional fire-and-forget in async workers
+    "B404",  # import_subprocess — subprocess use is legitimate in build/deploy scripts
+    "B607",  # start_process_with_partial_path — scripts run in controlled environments
+]
+
+# Coverage Configuration
+[tool.coverage.run]
+source = ["src/"]
+branch = true
+omit = [
+    "*/tests/*",
+    "*/__pycache__/*",
+    "packages/tests/*",
+    "packages/services/*",
+]
+
+[tool.coverage.report]
+fail_under = 70
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
+
+# Test Configuration
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = [
+    "src/heartwood/tests",
+    "src/warden/tests",
+    "src/entmoot/tests",
+    "src/xylem/tests",
+    "src/roots/tests",
+    "packages/roots/platform/tests",
+    "packages/roots/connectors/tests",
+    "packages/roots/text/tests",
+    "packages/roots/geospatial/tests",
+    "packages/roots/geospatial/science/tests",
+    "packages/roots/mlops/tests",
+    "packages/sbom-generator/tests",
+    "packages/tests/docs",
+]
+python_files = ["test_*.py"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"
+markers = [
+    "slow: marks tests as slow",
+    "integration: marks tests as integration tests",
+    "llm: marks tests that have LLM calls and may be non deterministic",
+]
+
+# Hypothesis Configuration
+# Uses built-in profiles:
+#   pytest                           # default profile (randomized)
+#   pytest --hypothesis-profile=ci   # CI profile (deterministic, derandomize=True)
+
+[tool.uv]  # nosemgrep: package_managers.uv.uv-missing-dependency-cooldown.uv-missing-dependency-cooldown
+package = false
+constraint-dependencies = [
+    "gitpython>=3.1.57",
+    "python-multipart>=0.0.32",
+    "mako>=1.3.12",
+]
+# kserve 0.21.0 declares pandas<3.0.0 but pandas 3.x works fine — the upper
+# bound is overly conservative. Override until kserve releases a version that
+# officially supports pandas 3.x.
+# mlflow (<=3.17.1) declares pyarrow<26 as a routine major-version cap; Fangorn
+# pins pyarrow 26 in heartwood[duckdb] and xylem. Override until mlflow lifts it.
+override-dependencies = [
+    "pandas>=3.0.5",
+    "pyarrow==26.0.1",
+]
+# The platform's own wheels build with the locked setuptools, the one the prod
+# image carries, so a rebuild on that image builds them the same way.
+build-constraint-dependencies = ["setuptools==84.2.1"]
+
+# UV Workspace Configuration
+[tool.uv.workspace]
+members = [
+    "src/heartwood",
+    "src/warden",
+    "src/entmoot",
+    "src/xylem",
+    "src/roots",
+    "packages/roots/platform",
+    "packages/roots/connectors",
+    "packages/roots/text",
+    "packages/roots/geospatial",
+    "packages/roots/geospatial/science",
+    "packages/roots/mlops",
+    "packages/tests/integration",
+    "packages/tests/loadtest",
+    "packages/services/spark-iceberg",
+    "packages/sbom-generator",
+]
+
+# Development Dependencies
+[dependency-groups]
+dev = [
+    "ruff==0.17.6",
+    "pre-commit>=4.7.0",
+    "uv==0.13.10",
+    "vulture>=2.16",
+    "git-cliff>=2.14.2",
+    "import-linter>=2.17",
+    "lcov-cobertura>=2.1.1",
+]
+test = [
+    "pytest>=9.2.0",
+    "pytest-xdist>=3.8.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "pytest-rerunfailures>=16.7",
+    "moto>=5.2.6",
+    "pyleak>=0.2.0",
+    "hypothesis>=6.170.24",
+    "packaging>=26.4",
+]
+docs = [
+    "mkdocs>=1.6.1",
+    "mkdocs-material>=9.8.2",
+    "mkdocs-mermaid2-plugin>=1.2.3",
+    "mkdocs-print-site-plugin>=2.9",
+    "mkdocstrings[python]>=1.0.8",
+    "pymdown-extensions>=13.1.2",
+]
+eval = [
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.4",
+]

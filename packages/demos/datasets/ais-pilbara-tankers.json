@@ -1,0 +1,86 @@
+[
+  {
+    "datasets": [
+      {
+        "dataset_id": "ais-pilbara-replay",
+        "source": "omtad-replay",
+        "structure": "structured",
+        "title": "AIS Vessel Positions - Pilbara Coast",
+        "description": "AIS vessel position reports for tanker traffic along the Pilbara Coast, Western Australia. Updated in near real-time.",
+        "pathPrefix": "replay/pilbara-ais",
+        "table_format": "parquet",
+        "fill_pattern": "streaming",
+        "dimensions": {
+          "tabular": {
+            "columns": [
+              {
+                "name": "timestamp",
+                "type": "TIMESTAMP",
+                "description": "Position report time (UTC)"
+              },
+              {
+                "name": "mmsi",
+                "type": "VARCHAR",
+                "description": "Maritime Mobile Service Identity (9-digit vessel identifier)"
+              },
+              {
+                "name": "name",
+                "type": "VARCHAR",
+                "description": "Vessel name"
+              },
+              {
+                "name": "latitude",
+                "type": "DOUBLE",
+                "description": "Latitude (WGS84)"
+              },
+              {
+                "name": "longitude",
+                "type": "DOUBLE",
+                "description": "Longitude (WGS84)"
+              },
+              {
+                "name": "sog",
+                "type": "DOUBLE",
+                "description": "Speed over ground (knots)"
+              },
+              {
+                "name": "cog",
+                "type": "DOUBLE",
+                "description": "Course over ground (degrees)"
+              },
+              {
+                "name": "heading",
+                "type": "DOUBLE",
+                "description": "True heading (degrees)"
+              },
+              {
+                "name": "ship_type",
+                "type": "VARCHAR",
+                "description": "Vessel type classification"
+              },
+              {
+                "name": "navigational_status",
+                "type": "VARCHAR",
+                "description": "AIS navigational status"
+              },
+              {
+                "name": "destination",
+                "type": "VARCHAR",
+                "description": "Reported destination"
+              }
+            ]
+          },
+          "spatial": {
+            "crs": "EPSG:4326",
+            "latitude_column": "latitude",
+            "longitude_column": "longitude"
+          },
+          "temporal": {
+            "timezone": "UTC",
+            "timestamp_column": "timestamp"
+          }
+        }
+      }
+    ]
+  }
+]

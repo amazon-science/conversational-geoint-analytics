@@ -1,0 +1,42 @@
+# OpenTelemetry Collector configuration for Fangorn development
+# Receives traces from services (including browser) and exports to Tempo
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+        # Enable CORS for browser-based tracing
+        cors:
+          allowed_origins:
+            - "http://localhost:3000"
+            - "http://localhost:5173"
+            - "http://127.0.0.1:3000"
+            - "http://127.0.0.1:5173"
+          allowed_headers:
+            - "Content-Type"
+            - "X-Requested-With"
+            - "traceparent"
+            - "tracestate"
+          max_age: 7200
+
+processors:
+  batch:
+    timeout: 1s
+    send_batch_size: 1024
+
+exporters:
+  # Export to Tempo for trace storage
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/tempo]

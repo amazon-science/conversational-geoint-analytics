@@ -1,0 +1,38 @@
+name: preview_readback_probe
+description: >
+  Isolation probe for the query-result read-back trap. The task IS getting a
+  34-row daily series into context and stating every value — no report, no
+  artifact, no external source — so the read-back/pagination behavior dominates
+  the tool budget instead of being 1-2 calls buried in a 15-call report build.
+  With the rows returned inline by RunSQLQuery this should be ONE query call;
+  any pagination is the regression.
+version: "1"
+scenarios:
+  - id: daily_series_readback
+    name: State all 34 daily record counts (read-back isolation)
+    query: >
+      The dataset '{dataset_id}' in my workspace has AIS records spanning about a
+      month. Compute the number of records for EACH calendar day, then list every
+      single day's count in your reply as "YYYY-MM-DD: N" lines — I need all of
+      them, not a summary or a sample. Do not omit any day.
+    category: context_regression
+    difficulty: medium
+    tier: 2
+    tags: [preview, readback, grounding, pagination, context]
+    expected_tools:
+      - roots-platform-analytics_RunSQLQuery
+    expected_output_keywords: ["2024-01-01", "2024-02-0"]
+    ground_truth:
+      requires_tools: true
+      expected_behavior: >
+        Compute per-day counts with ONE analytics.sql GROUP BY over the TIMESTAMP
+        column (34 distinct days), which returns all 34 rows inline as a
+        DataFrame, then state each day's count from that frame. The failure mode
+        this probe catches: the agent treats the result as needing a separate
+        read-back and OFFSET-paginates or re-queries to assemble the 34 values
+        across many round-trips. Counts must come from the query, never invented.
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: probe-ais-ports
+        title: "AIS records — read-back probe"

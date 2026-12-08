@@ -1,0 +1,635 @@
+{{- if .Values.dbInit.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "fangorn.fullname" . }}-db-init
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: db-init
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+{{- if not .Values.database.iamAuth }}
+---
+# Secrets RBAC — PASSWORD auth only. Under IAM auth db-init creates no Secret:
+# every DSN is passwordless plain config and the Postgres roles have no password
+# to project.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fangorn.fullname" . }}-db-init
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: db-init
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fangorn.fullname" . }}-db-init
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: db-init
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fangorn.fullname" . }}-db-init
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ include "fangorn.fullname" . }}-db-init
+  apiGroup: rbac.authorization.k8s.io
+{{- if (include "fangorn.mlopsEnabled" .) }}
+---
+# Cross-namespace RBAC: allow db-init to create secrets in fangorn-mlops
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fangorn.fullname" . }}-db-init
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: db-init
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fangorn.fullname" . }}-db-init
+  namespace: {{ .Values.mlops.namespace }}
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: db-init
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fangorn.fullname" . }}-db-init
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ include "fangorn.fullname" . }}-db-init
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "fangorn.fullname" . }}-db-init
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: db-init
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-4"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  # No ttlSecondsAfterFinished: the TTL controller reaps FAILED jobs too, so a
+  # five-minute timer deleted the logs of the most common fresh-install failure
+  # before anyone could read them. `hook-delete-policy: before-hook-creation`
+  # already bounds this to one job — the next deploy removes it.
+  backoffLimit: 6
+  template:
+    metadata:
+      labels:
+        {{- include "fangorn.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: db-init
+    spec:
+      serviceAccountName: {{ include "fangorn.fullname" . }}-db-init
+      # Never, not OnFailure: each retry must be a NEW pod. Init containers run
+      # once per pod, and under IAM database auth the db-iam-bootstrap init
+      # container mints the admin token, which RDS accepts for new connections
+      # for ~15 minutes only. In-pod restarts would replay an ageing token and
+      # turn the real failure into an authentication error. backoffLimit still
+      # bounds the retries.
+      restartPolicy: Never
+      {{- with include "fangorn.imagePullSecrets" . }}{{ . | nindent 6 }}{{- end }}
+      initContainers:
+        # Wait for Postgres to accept connections before doing anything else.
+        - name: wait-for-postgres
+          image: {{ include "fangorn.thirdPartyImage" (dict "root" . "image" "library/postgres" "tag" .Values.dbInit.postgresTag) }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              echo "Waiting for Postgres at ${DB_HOST}:${DB_PORT}..."
+              attempts=30
+              i=0
+              while [ "$i" -lt "$attempts" ]; do
+                if pg_isready -h "$DB_HOST" -p "$DB_PORT" -U postgres -t 1 >/dev/null 2>&1; then
+                  echo "Postgres is ready (attempt $((i + 1)))"
+                  exit 0
+                fi
+                i=$((i + 1))
+                echo "Postgres not ready yet (attempt $i/$attempts), sleeping 2s..."
+                sleep 2
+              done
+              echo "ERROR: Postgres at ${DB_HOST}:${DB_PORT} did not become ready within ~60s" >&2
+              exit 1
+          env:
+            - name: DB_HOST
+              value: {{ .Values.database.host | quote }}
+            - name: DB_PORT
+              value: {{ .Values.database.port | default "5432" | quote }}
+            {{- with include "fangorn.extraEnv" . }}{{ . | nindent 12 }}{{- end }}
+          {{- with (include "fangorn.extraVolumeMounts" . | trim) }}
+          volumeMounts:
+            {{- . | nindent 12 }}
+          {{- end }}
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "25m"
+            limits:
+              memory: "64Mi"
+              cpu: "50m"
+        # Copy dbmate binary from its image to a shared volume
+        - name: copy-dbmate
+          image: {{ include "fangorn.thirdPartyImage" (dict "root" . "image" "amacneil/dbmate" "tag" .Values.dbInit.dbmateTag "registry" "ghcr.io") }}
+          command: ["/bin/sh", "-c", "cp /usr/local/bin/dbmate /tools/dbmate && chmod +x /tools/dbmate"]
+          {{- with (include "fangorn.extraEnv" . | trim) }}
+          env:
+            {{- . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: tools
+              mountPath: /tools
+            {{- with include "fangorn.extraVolumeMounts" . }}{{ . | nindent 12 }}{{- end }}
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "10m"
+            limits:
+              memory: "64Mi"
+              cpu: "50m"
+        {{- if .Values.database.iamAuth }}
+        # IAM-auth topology: nothing here has a password or Secrets Manager
+        # access. This container checks the master user logs in with an IAM
+        # token (the cluster's master user is IAM-only, MasterUserAuthenticationType
+        # =iam-db-auth) and writes a fresh token plus a
+        # ready-to-use admin URL into the in-memory /credentials volume for the
+        # main container.
+        - name: db-iam-bootstrap
+          image: {{ include "fangorn.pythonImage" (dict "root" . "config" .Values.dbInit) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command: ["python", "/scripts/db_iam_bootstrap.py"]
+          env:
+            - name: DB_DIRECT_HOST
+              value: {{ .Values.database.directHost | default .Values.database.host | quote }}
+            - name: DB_PORT
+              value: {{ .Values.database.port | default "5432" | quote }}
+            - name: DB_NAME
+              value: {{ .Values.database.name | quote }}
+            - name: DB_ADMIN_USER
+              value: {{ .Values.database.adminUser | default "fangorn_admin" | quote }}
+            {{- with .Values.database.region | default .Values.objectStorage.region }}
+            - name: AWS_DEFAULT_REGION
+              value: {{ . | quote }}
+            {{- end }}
+            {{- include "fangorn.caBundleEnv" . | nindent 12 }}
+          {{- /* No global.extraEnv or extraVolumeMounts: this container signs
+               the master-user token with the db-init role. */}}
+          volumeMounts:
+            - name: credentials
+              mountPath: /credentials
+            - name: iam-bootstrap
+              mountPath: /scripts
+              readOnly: true
+            {{- include "fangorn.caBundleVolumeMount" . | nindent 12 }}
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "256Mi"
+              cpu: "200m"
+        {{- else }}
+        # Generate passwords and create K8s secrets
+        - name: create-secrets
+          image: {{ include "fangorn.thirdPartyImage" (dict "root" . "image" "alpine/kubectl" "tag" .Values.dbInit.kubectlTag) }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              echo "Generating service credentials and creating K8s secrets..."
+
+              # db-init may invent a password only for a credential it owns. With
+              # the RDS Proxy on, the per-service credentials are synced by
+              # ExternalSecrets; generating one here would rewrite the database
+              # user out from under the proxy and break auth for every holder of
+              # the real password. For those, wait for the synced Secret with a
+              # bounded timeout and fail loudly rather than generate.
+              await_secret() {
+                local secret_name="$1" attempts=60 interval=2 i=0
+                while [ "$i" -lt "$attempts" ]; do
+                  if kubectl get secret "$secret_name" -n "$NAMESPACE" >/dev/null 2>&1; then
+                    return 0
+                  fi
+                  i=$((i + 1))
+                  echo "Waiting for externally-synced secret $secret_name in $NAMESPACE (attempt $i/$attempts)..."
+                  sleep "$interval"
+                done
+                echo "ERROR: Secret $secret_name did not appear in $NAMESPACE within $((attempts * interval))s." >&2
+                echo "db-init generates a password only for a credential it owns (database.proxyEnabled=false). With the proxy on this Secret is synced by an ExternalSecret; generating one here would rewrite the database user and break the proxy. Check the ExternalSecret is Ready." >&2
+                exit 1
+              }
+
+              create_or_update_secret() {
+                local secret_name=$1
+                local username=$2
+                local schema=$3
+                local owned=${4:-false}
+
+                if [ "$owned" != "true" ]; then
+                  await_secret "$secret_name"
+                fi
+
+                # Check if secret already exists
+                if kubectl get secret "$secret_name" -n "$NAMESPACE" >/dev/null 2>&1; then
+                  echo "Secret $secret_name exists, extracting password..."
+                  # Extract existing password - bootstrap SQL will update DB user to match
+                  kubectl get secret "$secret_name" -n "$NAMESPACE" -o jsonpath='{.data.password}' | base64 -d > "/credentials/${secret_name}.password"
+                  # Ensure DSN has search_path set (may be missing from earlier deploys)
+                  local existing_dsn
+                  existing_dsn=$(kubectl get secret "$secret_name" -n "$NAMESPACE" -o jsonpath='{.data.POSTGRES_DSN}' | base64 -d)
+                  if [ -n "$existing_dsn" ] && ! echo "$existing_dsn" | grep -q "search_path"; then
+                    {{- if .Values.database.sslMode }}
+                    local patched_dsn="${existing_dsn}&options=-csearch_path%3D${schema}"
+                    {{- else }}
+                    local patched_dsn="${existing_dsn}?options=-csearch_path%3D${schema}"
+                    {{- end }}
+                    kubectl patch secret "$secret_name" -n "$NAMESPACE" --type merge \
+                      -p "{\"data\":{\"POSTGRES_DSN\":\"$(echo -n "$patched_dsn" | base64 -w0)\"}}"
+                    echo "Patched $secret_name DSN with search_path=${schema}"
+                  fi
+                  echo "Extracted password for $secret_name"
+                  return 0
+                fi
+
+                # Generate a random password (32 chars, alphanumeric)
+                local password=$(head -c 24 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 32)
+
+                # Build DSN with schema in search_path
+                {{- if .Values.database.sslMode }}
+                local dsn="postgresql://${username}:${password}@${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode={{ .Values.database.sslMode }}&options=-csearch_path%3D${schema}"
+                {{- else }}
+                local dsn="postgresql://${username}:${password}@${DB_HOST}:${DB_PORT}/${DB_NAME}?options=-csearch_path%3D${schema}"
+                {{- end }}
+
+                echo "Creating secret $secret_name..."
+                kubectl create secret generic "$secret_name" \
+                  --namespace="$NAMESPACE" \
+                  --from-literal=username="$username" \
+                  --from-literal=password="$password" \
+                  --from-literal=POSTGRES_DSN="$dsn"
+
+                # Label the secret for identification
+                kubectl label secret "$secret_name" \
+                  --namespace="$NAMESPACE" \
+                  app.kubernetes.io/managed-by=fangorn-db-init \
+                  app.kubernetes.io/part-of=fangorn
+
+                # Save password for the postgres init container
+                echo -n "$password" > "/credentials/${secret_name}.password"
+                echo "Created secret $secret_name"
+              }
+
+              # Create credentials directory
+              mkdir -p /credentials
+
+              # Create or update secrets for each service
+              # Bootstrap SQL uses ALTER USER if user exists, so password always syncs
+              create_or_update_secret "{{ .Values.warden.database.secretName }}" "warden_user" "warden" "{{ not .Values.database.proxyEnabled }}"
+              create_or_update_secret "{{ .Values.xylem.database.secretName }}" "xylem_user" "xylem" "{{ not .Values.database.proxyEnabled }}"
+              create_or_update_secret "{{ .Values.entmoot.database.secretName }}" "entmoot_user" "entmoot" "{{ not .Values.database.proxyEnabled }}"
+              # capabilities schema/user is baseline (00-bootstrap.sql creates it
+              # unconditionally), so the secret is always created — cheap and
+              # harmless in lite, where only the roots-mlops-capabilities pod is gated off.
+              create_or_update_secret "{{ .Values.capabilitiesWorker.database.secretName | default "capabilities-db-credentials" }}" "capabilities_user" "capabilities" "{{ not .Values.database.proxyEnabled }}"
+              {{- if (include "fangorn.mlopsEnabled" .) }}
+              # MLflow secrets go to fangorn-mlops namespace.
+              # Use DB_DIRECT_HOST (direct Aurora endpoint) because mlflow_user
+              # are not registered in the RDS Proxy (not in CDK serviceUsers array).
+              # Always patch the DSN to use the direct host, even if the secret already exists
+              # (a previous run may have created it with the proxy endpoint).
+              patch_dsn_host() {
+                local secret_name=$1 ns=$2 schema=$3
+                local username password dsn separator
+                username=$(kubectl get secret "$secret_name" -n "$ns" -o jsonpath='{.data.username}' | base64 -d)
+                password=$(kubectl get secret "$secret_name" -n "$ns" -o jsonpath='{.data.password}' | base64 -d)
+                {{- if .Values.database.sslMode }}
+                separator="&"
+                dsn="postgresql://${username}:${password}@${DB_DIRECT_HOST}:${DB_PORT}/${DB_NAME}?sslmode={{ .Values.database.sslMode }}"
+                {{- else }}
+                separator="?"
+                dsn="postgresql://${username}:${password}@${DB_DIRECT_HOST}:${DB_PORT}/${DB_NAME}"
+                {{- end }}
+                dsn="${dsn}${separator}options=-csearch_path%3D${schema}"
+                kubectl patch secret "$secret_name" -n "$ns" --type merge \
+                  -p "{\"data\":{\"POSTGRES_DSN\":\"$(echo -n "$dsn" | base64 -w0)\"}}"
+                echo "Patched $secret_name DSN to use direct host with search_path=${schema}"
+              }
+              NAMESPACE="{{ .Values.mlops.namespace }}" DB_HOST="$DB_DIRECT_HOST" create_or_update_secret "{{ .Values.mlops.mlflow.database.secretName }}" "mlflow_user" "mlflow" "true"
+              patch_dsn_host "{{ .Values.mlops.mlflow.database.secretName }}" "{{ .Values.mlops.namespace }}" "mlflow"
+              {{- end }}
+
+              echo "All secrets created successfully!"
+          env:
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: DB_HOST
+              value: {{ .Values.database.host | quote }}
+            - name: DB_DIRECT_HOST
+              value: {{ .Values.database.directHost | default .Values.database.host | quote }}
+            - name: DB_PORT
+              value: {{ .Values.database.port | default "5432" | quote }}
+            - name: DB_NAME
+              value: {{ .Values.database.name | quote }}
+            {{- with include "fangorn.extraEnv" . }}{{ . | nindent 12 }}{{- end }}
+          volumeMounts:
+            - name: credentials
+              mountPath: /credentials
+            {{- with include "fangorn.extraVolumeMounts" . }}{{ . | nindent 12 }}{{- end }}
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "128Mi"
+              cpu: "100m"
+        {{- end }}
+      containers:
+        - name: init
+          image: {{ include "fangorn.thirdPartyImage" (dict "root" . "image" "library/postgres" "tag" .Values.dbInit.postgresTag) }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              # No xtrace: every psql call below expands the admin DSN — and
+              # under password auth the service passwords too — on its command
+              # line, and the pod log is collected by the platform log
+              # pipeline. The ERR trap names the failing line instead.
+              set -e
+              trap 'echo "ERROR: db-init failed at line $LINENO (exit $?)" >&2' ERR
+              echo "Initializing database schemas and users..."
+              {{- if .Values.database.iamAuth }}
+
+              # IAM-auth topology: the admin URL carries a fresh RDS IAM token
+              # (minted by the db-iam-bootstrap init container) and already ends
+              # in ?sslmode=require. No password exists anywhere in this Job.
+              POSTGRES_SUPERUSER_DSN=$(cat /credentials/admin.url)
+
+              # Run bootstrap as the master user (creates schemas, passwordless
+              # login roles with rds_iam, and grants)
+              echo "Running bootstrap..."
+              psql -v ON_ERROR_STOP=1 "$POSTGRES_SUPERUSER_DSN" \
+                -v iam_auth=true \
+                -f /sql/00-bootstrap.sql
+              {{- else }}
+
+              # Read passwords from shared volume (created by init container)
+              WARDEN_DB_PASSWORD=$(cat /credentials/{{ .Values.warden.database.secretName }}.password)
+              XYLEM_DB_PASSWORD=$(cat /credentials/{{ .Values.xylem.database.secretName }}.password)
+              ENTMOOT_DB_PASSWORD=$(cat /credentials/{{ .Values.entmoot.database.secretName }}.password)
+              CAPABILITIES_DB_PASSWORD=$(cat /credentials/{{ .Values.capabilitiesWorker.database.secretName | default "capabilities-db-credentials" }}.password)
+              {{- if (include "fangorn.mlopsEnabled" .) }}
+              MLFLOW_DB_PASSWORD=$(cat /credentials/{{ .Values.mlops.mlflow.database.secretName }}.password)
+              {{- end }}
+
+              # Run bootstrap as superuser (creates schemas, users, grants)
+              echo "Running bootstrap..."
+              psql -v ON_ERROR_STOP=1 "$POSTGRES_SUPERUSER_DSN" \
+                -v warden_password="$WARDEN_DB_PASSWORD" \
+                -v xylem_password="$XYLEM_DB_PASSWORD" \
+                -v entmoot_password="$ENTMOOT_DB_PASSWORD" \
+                -v capabilities_password="$CAPABILITIES_DB_PASSWORD" \
+                -f /sql/00-bootstrap.sql
+              {{- end }}
+
+              echo "Users and schemas created. Running dbmate migrations..."
+
+              {{- if .Values.database.iamAuth }}
+              # The admin URL already requires TLS, so appending another
+              # sslmode would produce a second '?' and an invalid URL.
+              export DATABASE_URL="$POSTGRES_SUPERUSER_DSN"
+              {{- else }}
+
+              # Run dbmate migrations (SET ROLE in each migration handles ownership)
+              # dbmate 2.33+ defaults to sslmode=prefer with postgresql:// URLs,
+              # so we must always set sslmode explicitly. Use PGSSLMODE if set,
+              # otherwise fall back to "disable" for local dev postgres.
+              _sslmode="${PGSSLMODE:-disable}"
+              export DATABASE_URL="${POSTGRES_SUPERUSER_DSN}?sslmode=${_sslmode}"
+              {{- end }}
+
+              # Seed schema_migrations for existing clusters that already have
+              # tables. Without this, dbmate would re-run baseline migrations
+              # and fail on "table already exists" or create duplicates.
+              # NOTE: dbmate matches by numeric timestamp prefix only (e.g. '20250526000001'),
+              # not the full filename stem.
+              psql -v ON_ERROR_STOP=1 "$POSTGRES_SUPERUSER_DSN" -c "
+                CREATE TABLE IF NOT EXISTS public.schema_migrations (version VARCHAR(255) PRIMARY KEY);
+                INSERT INTO public.schema_migrations (version)
+                SELECT v FROM (VALUES
+                  ('20250526000001'),
+                  ('20250526000002'),
+                  ('20250526000003'),
+                  ('20250526000004'),
+                  ('20250526000005'),
+                  ('20250526000006'),
+                  ('20250526000007')
+                ) AS t(v)
+                WHERE EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'entmoot' AND table_name = 'agent_definitions')
+                ON CONFLICT (version) DO NOTHING;
+              "
+
+              # Mark the retired legacy-alerts migrations pre-applied on EVERY
+              # cluster (fresh included). Both do 'SET ROLE alerts_user', but
+              # bootstrap no longer provisions that role — the alerts subsystem is
+              # retired (a script declares its own state into entmoot.alerts). A
+              # fresh cluster must therefore skip them or dbmate fails on the
+              # missing role; their only effect was the alerts schema, which
+              # migration 20260805000002 drops anyway, so skipping reaches the
+              # identical end state. Existing clusters no-op via ON CONFLICT.
+              # Unconditional (no agent_definitions guard) so brand-new clusters
+              # skip them too.
+              psql -v ON_ERROR_STOP=1 "$POSTGRES_SUPERUSER_DSN" -c "
+                INSERT INTO public.schema_migrations (version)
+                VALUES ('20250526000005'), ('20260804000002')
+                ON CONFLICT (version) DO NOTHING;
+              "
+
+              # dbmate prints no server messages, so a migration's purge and
+              # repair counts go to public.migration_reports (00-bootstrap.sql,
+              # public.report_migration). Print the rows this run added — also
+              # when dbmate fails, for the migrations that committed before it.
+              REPORTS_FROM=$(psql -v ON_ERROR_STOP=1 -At "$POSTGRES_SUPERUSER_DSN" \
+                -c "SELECT coalesce(max(id), 0) FROM public.migration_reports")
+              dbmate_status=0
+              /tools/dbmate --migrations-dir /db/migrations --migrations-table public.schema_migrations --no-dump-schema up || dbmate_status=$?
+              echo "Migration reports from this run:"
+              psql -v ON_ERROR_STOP=1 -At -F ' ' "$POSTGRES_SUPERUSER_DSN" \
+                -c "SELECT version, message FROM public.migration_reports WHERE id > ${REPORTS_FROM} ORDER BY id"
+              if [ "$dbmate_status" -ne 0 ]; then
+                echo "ERROR: dbmate up failed (exit $dbmate_status)" >&2
+                exit "$dbmate_status"
+              fi
+
+              {{- if (include "fangorn.mlopsEnabled" .) }}
+              echo "Creating MLflow schema and user..."
+              {{- if .Values.database.iamAuth }}
+              psql -v ON_ERROR_STOP=1 "$POSTGRES_SUPERUSER_DSN" \
+                -v iam_auth=true \
+                -f /sql/mlflow-bootstrap.sql
+              {{- else }}
+              MLFLOW_DB_PASSWORD=$(cat /credentials/{{ .Values.mlops.mlflow.database.secretName }}.password)
+              psql -v ON_ERROR_STOP=1 "$POSTGRES_SUPERUSER_DSN" \
+                -v mlflow_password="$MLFLOW_DB_PASSWORD" \
+                -f /sql/mlflow-bootstrap.sql
+              {{- end }}
+              {{- end }}
+
+              echo "Database initialization completed successfully!"
+          env:
+            {{- if not .Values.database.iamAuth }}
+            - name: POSTGRES_SUPERUSER_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.superuserSecretName }}
+                  key: POSTGRES_DSN
+            {{- end }}
+            - name: DB_HOST
+              value: {{ .Values.database.host | quote }}
+            - name: DB_PORT
+              value: {{ .Values.database.port | default "5432" | quote }}
+            - name: DB_NAME
+              value: {{ .Values.database.name | quote }}
+            {{- if .Values.database.sslMode }}
+            - name: PGSSLMODE
+              value: {{ .Values.database.sslMode | quote }}
+            {{- end }}
+            {{- include "fangorn.caBundleEnv" . | nindent 12 }}
+            {{- with include "fangorn.extraEnv" . }}{{ . | nindent 12 }}{{- end }}
+          volumeMounts:
+            - name: sql
+              mountPath: /sql
+              readOnly: true
+            - name: db-migrations
+              mountPath: /db/migrations
+              readOnly: true
+            - name: credentials
+              mountPath: /credentials
+              readOnly: true
+            - name: tools
+              mountPath: /tools
+              readOnly: true
+            {{- include "fangorn.caBundleVolumeMount" . | nindent 12 }}
+            {{- with include "fangorn.extraVolumeMounts" . }}{{ . | nindent 12 }}{{- end }}
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "100m"
+            limits:
+              memory: "128Mi"
+              cpu: "200m"
+      volumes:
+        - name: sql
+          configMap:
+            name: {{ include "fangorn.fullname" . }}-db-sql
+        {{- if .Values.database.iamAuth }}
+        - name: iam-bootstrap
+          configMap:
+            name: {{ include "fangorn.fullname" . }}-db-iam-bootstrap
+        {{- end }}
+        - name: db-migrations
+          configMap:
+            name: {{ include "fangorn.fullname" . }}-db-migrations
+        - name: credentials
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: tools
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+        {{- include "fangorn.caBundleVolume" . | nindent 8 }}
+        {{- with include "fangorn.extraVolumes" . }}{{ . | nindent 8 }}{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fangorn.fullname" . }}-db-sql
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: db-init
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-6"
+    "helm.sh/hook-delete-policy": before-hook-creation
+data:
+  00-bootstrap.sql: |
+{{ .Files.Get "sql/init/00-bootstrap.sql" | indent 4 }}
+{{- if (include "fangorn.mlopsEnabled" .) }}
+  mlflow-bootstrap.sql: |
+{{ .Files.Get "sql/mlflow/bootstrap.sql" | indent 4 }}
+{{- end }}
+{{- if .Values.database.iamAuth }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fangorn.fullname" . }}-db-iam-bootstrap
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: db-init
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-6"
+    "helm.sh/hook-delete-policy": before-hook-creation
+data:
+  db_iam_bootstrap.py: |
+{{ .Files.Get "scripts/db_iam_bootstrap.py" | indent 4 }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fangorn.fullname" . }}-db-migrations
+  labels:
+    {{- include "fangorn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: db-init
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-6"
+    "helm.sh/hook-delete-policy": before-hook-creation
+data:
+{{- range $path, $content := .Files.Glob "db/migrations/*.sql" }}
+  {{ base $path }}: |
+{{ $.Files.Get $path | indent 4 }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,56 @@
+[project]
+name = "fangorn-roots-text"
+version = "0.0.0"
+description = "Roots Text processing domain — the text analysis server"
+requires-python = ">=3.13"
+license = {text = "MIT"}
+authors = [
+    {name = "Fangorn Team"},
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "fangorn-heartwood[mcp,aws]",
+    # Floor only, like boto3: aiobotocore's cap decides the version.
+    "botocore>=1.40.61",
+    "geopandas==1.2.0",
+    "mcp[cli]==1.30.0",
+    "pandas==3.1.1",
+    "pillow>=13.0.0",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.3",
+    "pypdf>=7.2.0",
+    "fangorn-roots-core",
+    "fangorn-warden",
+]
+
+[build-system]
+requires = ["setuptools >=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["fangorn.roots.text*"]
+
+[project.scripts]
+roots-text-documents = "fangorn.roots.text.documents.server:main"
+
+[tool.uv.sources]
+fangorn-heartwood = {workspace = true}
+fangorn-warden = {workspace = true}
+fangorn-roots-core = {workspace = true}
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"
+markers = [
+    "integration: marks tests as integration tests (may require external services)",
+]

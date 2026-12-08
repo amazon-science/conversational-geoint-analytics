@@ -1,0 +1,207 @@
+# Review environment infrastructure — shared by all review slots (pipeline/review_env.yml).
+#
+# Applied via envsubst:
+#   envsubst < clusters/review/infrastructure.yaml | kubectl apply -f -
+#
+# Required env vars: TARGET, AWS_ACCOUNT, AWS_DEFAULT_REGION
+#
+# This file covers base resources only (StorageClass, Namespaces, SAs,
+# the NodePool, and the warm-floor balloon). Operators are installed via direct
+# helm upgrade in the .operator-install pipeline template.
+#
+# IMPORTANT: nothing here is owned by the `fangorn` Helm release, so it SURVIVES
+# `helm uninstall fangorn` between pipelines. That is exactly why the warm-floor
+# balloon (below) lives here and not in the chart.
+#
+# Differences from permanent envs (integ, prod):
+#   - No Flux CRDs (HelmRepository, HelmRelease) — operators installed imperatively
+#   - No external-dns — review uses auto-assigned NLB DNS, not Route53
+#   - ClusterSecretStore in platform.yaml (applied after ESO CRDs exist)
+---
+# gp3 StorageClass for EKS Auto Mode (PVCs for Valkey, Tempo, etc.)
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+provisioner: ebs.csi.eks.amazonaws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+allowVolumeExpansion: true
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-gateway
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-infrastructure
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-platform
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-mlops
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-observability
+  labels:
+    app.kubernetes.io/part-of: fangorn
+---
+# ServiceAccount for External Secrets Operator (Pod Identity)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-secrets-sa
+  namespace: fangorn-infrastructure
+---
+# ServiceAccount for Observability (OTEL Collector)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fangorn-observability
+  namespace: fangorn-observability
+---
+# Platform NodePool — an ELASTIC pool that fully consolidates. It does NOT try to
+# keep nodes warm itself; the warm floor is owned by the balloon Deployment below.
+#
+# Why this shape (learned the hard way, #572):
+#   A NodePool alone cannot express "keep exactly one small node warm across a
+#   helm-destroy." EKS Auto Mode has no minNodes, so the only lever a NodePool
+#   has for a warm floor is `consolidateAfter: Never` — but Never can NEVER
+#   reclaim a node, so after `helm uninstall fangorn` empties the platform ns the
+#   nodes sit idle forever (observed live on review2: 5 empty nodes / 32 vCUP
+#   pinned with zero platform pods). And `limits` only caps NEW provisioning; it
+#   never evicts what already exists, and a low limit starves real workload.
+#
+# So we split responsibilities cleanly (the elegant K8s-native pattern):
+#   - This NodePool: WhenEmptyOrUnderutilized + 15m → every node above what is
+#     actually demanded self-drains. No accumulation, no pipeline hook.
+#   - The warm floor: a low-priority "balloon" of pause pods (see below) that
+#     always demands ~one node's worth of capacity. It is the ONLY thing holding
+#     a node warm when the platform release is gone. Real pods (priority 0)
+#     preempt it instantly on deploy, then Karpenter refills the balloon.
+# `limits` is a generous safety ceiling for a review env, not a warm-floor knob.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: platform-base
+spec:
+  limits:
+    cpu: "48"
+    memory: 192Gi
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 15m
+    budgets:
+      - nodes: "10%"
+  template:
+    spec:
+      expireAfter: 480h
+      nodeClassRef:
+        group: eks.amazonaws.com
+        kind: NodeClass
+        name: default
+      requirements:
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand"]
+        - key: eks.amazonaws.com/instance-category
+          operator: In
+          values: ["m", "c"]
+        - key: eks.amazonaws.com/instance-generation
+          operator: Gt
+          values: ["4"]
+        # Allow-list COMMODITY general-purpose / compute families only. Without
+        # this, category m+c admits premium specialty SKUs — Karpenter picked an
+        # m5zn.6xlarge (high-clock, network-optimized, ~2-3x the $/vCPU of m5a)
+        # for a commodity batch on review2. AMD (m5a/m6a/c6a/c7a) is cheapest;
+        # Intel (m6i/c6i/c7i) kept for capacity headroom so scheduling never
+        # stalls on a narrow list. Excludes m5zn/m5n/m6in/c6in etc. by omission.
+        - key: eks.amazonaws.com/instance-family
+          operator: In
+          values: ["m5a", "m6a", "m6i", "m7i", "c6a", "c6i", "c7i"]
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+        - key: kubernetes.io/os
+          operator: In
+          values: ["linux"]
+---
+# Warm-floor balloon — the ONE thing that keeps a review env from cold-starting.
+#
+# A negative-priority PriorityClass makes these pause pods preemptible by every
+# real workload (all of which sit at the default priority 0). Karpenter counts
+# their resource *requests* as real demand, so it keeps ~one node warm to host
+# them. Sized to a single small node's worth (2 vCPU / 4Gi).
+#
+# Lifecycle:
+#   deploy    → real pods (prio 0) preempt the balloon → schedule on the warm
+#               node in seconds; balloon goes Pending → Karpenter adds a node to
+#               re-inflate it (that node becomes the next warm floor).
+#   destroy   → `helm uninstall fangorn` removes real pods; this balloon is NOT
+#               part of that release, so it stays, re-occupies a node, and holds
+#               the floor. Everything above one node self-drains after 15m.
+# Net: warm floor bounded to exactly one node, survives helm-destroy, no
+# accumulation, no pipeline coupling.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: warm-floor-balloon
+value: -10
+globalDefault: false
+preemptionPolicy: Never
+description: >-
+  Negative priority for the review warm-floor balloon. Preemptible by all real
+  workloads; holds a node warm across helm-destroys.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: warm-floor-balloon
+  namespace: fangorn-platform
+  labels:
+    app.kubernetes.io/part-of: fangorn
+    app.kubernetes.io/component: warm-floor-balloon
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: warm-floor-balloon
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: fangorn
+        app.kubernetes.io/component: warm-floor-balloon
+    spec:
+      priorityClassName: warm-floor-balloon
+      # Never block a node drain: these exist only to reserve capacity.
+      terminationGracePeriodSeconds: 0
+      containers:
+        - name: pause
+          image: registry.k8s.io/pause:3.10
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi

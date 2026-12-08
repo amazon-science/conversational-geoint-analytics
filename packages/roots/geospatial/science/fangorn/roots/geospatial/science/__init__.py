@@ -1,0 +1,222 @@
+"""Fangorn Science — composable geospatial intelligence building blocks.
+
+**The API is the subject modules.** Import from the subject that owns the
+function — ``from fangorn.roots.geospatial.science.signal import analyze_spatial`` — and read a
+subject's ``__all__`` for its complete public surface. Subjects are named for
+what they are about, not for where they sit in a dependency graph;
+``tests/test_package_layering.py`` enforces that.
+
+**Discovery is :func:`catalog`.** It walks the subjects and reports every
+public name with a one-line summary, generated from the code, so it cannot
+drift and nothing has to be listed by hand. Call ``catalog()`` for everything
+or ``catalog("signal")`` for one subject. This is what agents in the sandbox
+should use instead of ``dir()`` / ``help()`` probing.
+
+**The flat re-exports below are a convenience, not the surface.** They exist so
+the handful of primitives named directly in agent prompts can be imported off
+the package root. They are deliberately *not* exhaustive — do not add a name
+here to make it discoverable, because :func:`catalog` already does that.
+
+Subjects:
+    kde         — Composable kernels and the product estimator
+    signal      — Signal analysis: periodicity, autocorrelation, bandwidth choice
+    density     — Grid evaluation, hotspots, region profiling, KDE metrics
+    movement    — Track segmentation, visits, corridors, dwell
+    prediction  — Non-parametric trajectory prediction, route deviation scoring
+    scoring     — Anomaly, pattern, and entity scoring
+    spatial     — Geodesy, H3 indexing, space-time correlation
+    network     — OD matrices, graph metrics
+    cells       — Per-cell time series and cycle detection
+    stats       — Distribution comparison
+    schema      — Column vocabulary: TrackSchema, resolve_col, resolve_cols
+    features    — Feature builders for ML pipelines
+    _experiment — Checkpointing, eval protocols. Internal: excluded from the
+                  wheel and from :func:`catalog`.
+"""
+
+__version__ = "0.0.0"
+
+from fangorn.roots.geospatial.science.density import (
+    build_grid,
+    evaluate_density_grid,
+    find_hotspots,
+    hit_rate,
+    pai,
+    pei,
+    temporal_discrimination_auc,
+)
+from fangorn.roots.geospatial.science.kde import (
+    CompositeCyclicDecayKernel,
+    CyclicGaussianKernel,
+    CyclicKernel,
+    DecayKernel,
+    GaussianKernel,
+    Kernel,
+    ProductKDE,
+    SpatialKernel,
+    VonMisesKernel,
+)
+from fangorn.roots.geospatial.science.movement import (
+    compute_kinematics,
+    dwell_profile,
+    extract_corridors,
+    segment_tracks,
+    tag_visits,
+    track_summary,
+)
+from fangorn.roots.geospatial.science.network import (
+    flow_asymmetry,
+    network_stats,
+    od_matrix,
+)
+from fangorn.roots.geospatial.science.prediction import (
+    Branch,
+    KernelConfig,
+    TransitionTable,
+    ade,
+    best_of_n_ade,
+    best_of_n_fde,
+    crps_energy,
+    detect_sampling_interval,
+    extract_transitions,
+    fde,
+    predict_beam,
+    predict_diverse,
+    top1_fde,
+)
+from fangorn.roots.geospatial.science.schema import (
+    TrackSchema,
+    resolve_col,
+    resolve_cols,
+)
+from fangorn.roots.geospatial.science.scoring import (
+    isolation_forest_features,
+    profile_entity,
+    score_pattern,
+    score_presence,
+    zscore_by_cell,
+)
+from fangorn.roots.geospatial.science.spatial import (
+    bearing,
+    haversine,
+    pairwise_cooccurrence,
+    spacetime_correlate,
+)
+from fangorn.roots.geospatial.science.stats import compare_distributions
+
+__all__ = [
+    "Branch",
+    "CompositeCyclicDecayKernel",
+    "CyclicGaussianKernel",
+    "CyclicKernel",
+    "DecayKernel",
+    "GaussianKernel",
+    "Kernel",
+    "KernelConfig",
+    "ProductKDE",
+    "SpatialKernel",
+    "TrackSchema",
+    "TransitionTable",
+    "VonMisesKernel",
+    "ade",
+    "bearing",
+    "best_of_n_ade",
+    "best_of_n_fde",
+    "build_grid",
+    "catalog",
+    "compare_distributions",
+    "compute_kinematics",
+    "crps_energy",
+    "detect_sampling_interval",
+    "dwell_profile",
+    "evaluate_density_grid",
+    "extract_corridors",
+    "extract_transitions",
+    "fde",
+    "find_hotspots",
+    "flow_asymmetry",
+    "haversine",
+    "hit_rate",
+    "isolation_forest_features",
+    "network_stats",
+    "od_matrix",
+    "pai",
+    "pairwise_cooccurrence",
+    "pei",
+    "predict_beam",
+    "predict_diverse",
+    "profile_entity",
+    "resolve_col",
+    "resolve_cols",
+    "score_pattern",
+    "score_presence",
+    "segment_tracks",
+    "spacetime_correlate",
+    "tag_visits",
+    "temporal_discrimination_auc",
+    "top1_fde",
+    "track_summary",
+    "zscore_by_cell",
+]
+
+
+def catalog(subject: str | None = None) -> dict:
+    """Return the package's public primitives, grouped by subject.
+
+    The authoritative answer to "what can this package do", generated by
+    walking the package's subject modules and reading each one's ``__all__``
+    and docstrings — so it cannot drift from the code. Agents (and humans)
+    should call this instead of probing with ``dir()`` / ``help()``, which is
+    expensive and floods context, or relying on a hand-maintained list, which
+    silently rots as the package grows.
+
+    Grouping is not decoration: the subject tells you the import path, and it
+    narrows the search. Something that picks kernel parameters from data is in
+    ``signal``; something that turns a fitted density into hotspots is in
+    ``density``.
+
+    Args:
+        subject: One subject to describe (e.g. ``"signal"``). Omit for all.
+
+    Returns:
+        With no argument, ``{subject: {name: one-line summary}}`` for every
+        subject. With a subject, ``{name: one-line summary}`` for that subject
+        alone. Import any name as
+        ``from fangorn.roots.geospatial.science.<subject> import <name>``. Names without a
+        docstring map to an empty string.
+
+    Raises:
+        KeyError: If ``subject`` is not a subject of this package. The message
+            lists the subjects that are.
+    """
+    import importlib
+    import pathlib
+
+    root = pathlib.Path(__file__).parent
+    subjects = sorted(
+        p.stem if p.suffix == ".py" else p.name
+        for p in root.iterdir()
+        if not p.name.startswith(("_", "."))
+        and (p.suffix == ".py" or (p.is_dir() and (p / "__init__.py").exists()))
+    )
+
+    if subject is not None and subject not in subjects:
+        raise KeyError(
+            f"'{subject}' is not a subject of fangorn.roots.geospatial.science. "
+            f"Subjects: {', '.join(subjects)}."
+        )
+
+    def describe(name: str) -> dict[str, str]:
+        # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
+        module = importlib.import_module(f"{__name__}.{name}")
+        summaries: dict[str, str] = {}
+        for export in getattr(module, "__all__", ()):
+            doc = (
+                getattr(getattr(module, export, None), "__doc__", None) or ""
+            ).strip()
+            summaries[export] = doc.splitlines()[0].strip() if doc else ""
+        return summaries
+
+    if subject is not None:
+        return describe(subject)
+    return {name: describe(name) for name in subjects}

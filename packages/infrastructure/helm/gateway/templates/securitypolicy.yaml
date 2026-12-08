@@ -1,0 +1,111 @@
+# =============================================================================
+# SecurityPolicy for ext_authz — Envoy Gateway external authorization
+# Protects third-party UI routes (MLflow, Grafana) and the platform services'
+# API-docs routes via Warden. Envoy calls Warden's ext-authz endpoint before
+# forwarding requests to the upstream service: /api/v1/ext-authz authenticates
+# any workspace member; the Grafana policy uses the
+# /api/v1/ext-authz/platform-admin variant, which additionally requires the
+# platform-admin role.
+#
+# NOTE: headersToExtAuth requires Envoy Gateway v1.8+. We currently use
+# v1.8.0-rc.1 for this feature. Upgrade to GA when available (see #277).
+# =============================================================================
+
+{{- if (include "gateway.mlopsEnabled" .) }}
+{{- $mlopsServices := dict "mlflow" "fangorn-mlflow" }}
+{{- range $name, $routeName := $mlopsServices }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: {{ $routeName }}-auth
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "gateway.labels" $ | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $routeName }}
+  extAuth:
+    headersToExtAuth:
+      - "cookie"
+    http:
+      backendRefs:
+        - name: {{ $.Values.platform.servicePrefix }}-warden
+          namespace: {{ $.Values.platform.namespace }}
+          port: {{ $.Values.platform.services.warden.port }}
+      path: "/api/v1/ext-authz"
+      headersToBackend:
+        - "authorization"
+        - "x-fangorn-user-id"
+        - "x-fangorn-user-email"
+        - "x-webauth-user"
+{{- end }}
+{{- end }}
+
+{{- /*
+  API-docs routes (fangorn-{svc}-docs in httproutes.yaml): the services serve
+  /docs, /redoc and /openapi.json without app-layer auth (AuthMiddleware is
+  Bearer-only and excludes them), so browser access is authenticated here —
+  the same Warden ext_authz gate as mlflow/grafana.
+*/}}
+{{- range $svc := list "xylem" "entmoot" "warden" }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: fangorn-{{ $svc }}-docs-auth
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "gateway.labels" $ | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: fangorn-{{ $svc }}-docs
+  extAuth:
+    headersToExtAuth:
+      - "cookie"
+    http:
+      backendRefs:
+        - name: {{ $.Values.platform.servicePrefix }}-warden
+          namespace: {{ $.Values.platform.namespace }}
+          port: {{ $.Values.platform.services.warden.port }}
+      path: "/api/v1/ext-authz"
+      headersToBackend:
+        - "authorization"
+        - "x-fangorn-user-id"
+        - "x-fangorn-user-email"
+        - "x-webauth-user"
+{{- end }}
+
+{{- if .Values.observability.enabled }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: fangorn-grafana-auth
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: fangorn-grafana
+  extAuth:
+    headersToExtAuth:
+      - "cookie"
+    http:
+      backendRefs:
+        - name: {{ .Values.platform.servicePrefix }}-warden
+          namespace: {{ .Values.platform.namespace }}
+          port: {{ .Values.platform.services.warden.port }}
+      path: "/api/v1/ext-authz/platform-admin"
+      headersToBackend:
+        - "authorization"
+        - "x-fangorn-user-id"
+        - "x-fangorn-user-email"
+        - "x-webauth-user"
+{{- end }}

@@ -1,0 +1,15 @@
+id: robustness-routing
+name: Robustness and Routing
+description: >
+  The finding concerns whether the agent handled ambiguous, underspecified,
+  missing-data, or out-of-scope requests gracefully without fabricating an
+  unsupported answer.
+guidance:
+  - Use this dimension for clarification behavior, honest boundary handling,
+    graceful degradation, and correct routing when the requested capability or
+    data may not exist.
+  - Do not treat a refusal or uncertainty statement as a weakness when the
+    requested task is genuinely unsupported by available tools or data.
+metadata:
+  author: eval-team
+  version: '1.0'

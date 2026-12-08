@@ -1,0 +1,84 @@
+[project]
+name = "fangorn-heartwood"
+version = "0.0.0"
+description = "Fangorn - Geospatial Intelligence Infrastructure"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [
+    {name = "Fangorn Team"},
+]
+keywords = [
+    "GIS",
+    "Geospatial",
+    "MCP",
+    "Infrastructure",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: GIS",
+]
+dependencies = [
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.3",
+    "defusedxml>=0.7.1",
+    "loguru>=0.8.0",
+    "opentelemetry-api>=1.45.2",
+    "opentelemetry-sdk>=1.45.2",
+    "opentelemetry-exporter-otlp>=1.45.2",
+    "opentelemetry-instrumentation-fastapi>=0.65b0",
+    "opentelemetry-instrumentation-httpx>=0.65b0",
+    "opentelemetry-instrumentation-starlette>=0.65b0",
+]
+
+[project.optional-dependencies]
+mcp = [
+    "mcp[cli]==1.30.0",
+    "uvicorn==0.55.0",
+    "starlette>=1.10.0",
+    "anyio>=4.16.0",
+]
+duckdb = [
+    "duckdb==1.5.6",
+    "pandas==3.1.1",
+    "pyarrow==26.0.1",
+]
+db = [
+    "asyncpg>=0.32.0",
+    # Floor only — uv.lock carries the exact version. aiobotocore (below) caps
+    # botocore, and boto3 must land inside that cap; an exact pin here goes
+    # unsatisfiable every time renovate bumps it past the cap (MR !529).
+    "boto3>=1.40.61",
+]
+aws = [
+    # Async AWS clients (fangorn.heartwood.aws seam). aiobotocore trails botocore by
+    # 0-4 weeks; its botocore cap is what decides the workspace's boto3.
+    # boto3/botocore are lockfile-only.
+    "aiobotocore>=3.10.0",
+]
+
+# SQLAlchemy plugin entry point. Consumers that build their own engine from a
+# URL and take no arguments (MLflow) opt into IAM database auth by adding
+# `?plugin=rds_iam` to it — see heartwood/db/sqlalchemy_iam.py.
+[project.entry-points."sqlalchemy.plugins"]
+rds_iam = "fangorn.heartwood.db.sqlalchemy_iam:RdsIamPlugin"
+
+[build-system]
+requires = ["setuptools >=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["fangorn.heartwood*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"

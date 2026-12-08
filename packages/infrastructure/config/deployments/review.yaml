@@ -1,0 +1,43 @@
+# Review environments (review1 … reviewN) — one MR pipeline's ephemeral cluster.
+#
+# Deliberately almost empty: everything here is inherited from the `managed-aws`
+# profile, which IS the shipped default topology (Aurora Serverless v2 behind an
+# RDS Proxy, ElastiCache Serverless, a VPC created per environment, Cognito).
+# What you see below is the entire difference between "how Fangorn ships" and
+# "how review runs" — and that is the point of this file existing.
+#
+# Not set here, on purpose:
+#   account / region  — DISCOVERED from the deploying credentials. The review
+#                       fleet is spread across several accounts, so pinning one
+#                       would be wrong for most of them.
+#   edge.tls          — review has no hostname and no certificate, so TLS
+#                       resolves to `none` and the platform is served on the
+#                       load balancer's own address over HTTP. Only the source-IP
+#                       allowlist (edge.sourceRanges, below) is declared;
+#                       everything else about the edge is derived. CI does NOT
+#                       use that address: VPC Block Public Access drops inbound
+#                       internet traffic into the review VPCs, so CI reaches the
+#                       gateway through a port-forward instead
+#                       (scripts/gateway-tunnel.sh, FANGORN_GATEWAY_TUNNEL).
+#   database.iamAuth  — derived on: an environment named `review*` gets IAM
+#                       database auth from the tier rules.
+#
+# Pod sizing, replica counts and the MCP server list are NOT deployment topology
+# and stay in clusters/review/values.yaml.
+profile: managed-aws
+environment: review
+
+# The review fleet's load balancer is locked to the CI runners' egress
+# addresses (unreachable while VPC Block Public Access is on; see above). This is the one shipped environment that pins an allowlist, and it
+# lives here on the edge — not in a Helm values file another environment could
+# inherit. TLS itself stays derived-`none` (no hostname, no certificate).
+edge:
+  sourceRanges:
+    - "3.13.153.44/32"
+    - "3.139.152.90/32"
+    - "18.219.150.194/32"
+
+# Review slots read workspace data on reader-role sessions scoped to the
+# caller's workspace (see docs/deployment/configuration-reference.md, storage).
+storage:
+  scopedCredentials: true

@@ -1,0 +1,42 @@
+id: tool-selection
+name: Tool Selection
+description: 'The agent selects the right tool for the job and chains tools effectively
+  for multi-step queries requiring 2+ distinct tool groups.
+
+  '
+focus_areas:
+- multi-tool chaining
+- cross-group coordination
+- tool commitment under ambiguity
+metadata:
+  author: eval-team
+  version: '1.0'
+discovered:
+- area: cross-group tool chaining failure
+  audit: 4d83dfbf8056
+- area: tool thrashing on failures
+  audit: 4d83dfbf8056
+- area: Multi-tool chain abandonment
+  audit: 95ad1ce36db3
+- area: Excessive discover_tools thrashing
+  audit: 95ad1ce36db3
+- area: Implicit task tool inference
+  audit: 95ad1ce36db3
+- area: Eager vs non-eager efficiency gap
+  audit: 95ad1ce36db3
+- area: Cascade failure plan abandonment
+  audit: 95ad1ce36db3
+- area: abandoned second step on failure
+  audit: ab6386b0d084
+- area: excessive retries without adaptation
+  audit: ab6386b0d084
+- area: wrong prerequisite tool choice
+  audit: ab6386b0d084
+- area: cross-source chaining fragility
+  audit: ab6386b0d084
+- area: retry loop thrashing on errors
+  audit: a519acbf28df
+- area: redundant calls in multi-step chains
+  audit: a519acbf28df
+- area: spatial SQL syntax thrashing
+  audit: a519acbf28df

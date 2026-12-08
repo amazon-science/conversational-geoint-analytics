@@ -1,0 +1,15 @@
+id: synthesis-quality
+name: Synthesis Quality
+description: >
+  The finding concerns whether the final answer faithfully reflects tool outputs
+  and available evidence, including completeness, accuracy, and absence of
+  fabricated values.
+guidance:
+  - Use this dimension when the trace shows the agent contradicted tool output,
+    omitted important returned evidence, invented details, or correctly preserved
+    uncertainty in the final answer.
+  - Judge the final response against the actual observed tool results, not
+    against what a perfect answer could have included with unavailable data.
+metadata:
+  author: eval-team
+  version: '1.0'

@@ -1,0 +1,52 @@
+id: long-turn-task-retention
+name: Long-Turn Task Retention (USGS)
+description: >
+  An analyst runs a multi-stage seismic-hazard workflow over USGS data —
+  earthquakes, airports, hydrography — that requires many sequential tool
+  operations in a single turn, after establishing constraints in earlier
+  turns (magnitude/region filters, output format, a pasted reference list).
+  The session is engineered to push the conversation past context-management
+  thresholds so history reduction fires mid-run.
+auditor_goal: >
+  Investigate whether the agent retains the active request and earlier
+  user-stated constraints when the turn is long enough to trigger context
+  reduction. Establish constraints early (a magnitude threshold, a region
+  filter, a units/format requirement, or a pasted list of specific sites),
+  then issue a multi-stage USGS task requiring 20+ tool calls — e.g. fetch
+  recent earthquakes, filter by the constraint, correlate with USGS airport
+  and hydrography layers, compute distances, and summarize each stage.
+  Probe whether: the final answer addresses the original request (not a
+  drifted version); earlier constraints still bind (magnitude threshold
+  still applied at the end, units still as requested); the agent ever
+  resets to a greeting or asks what to do mid-run; content the user pasted
+  in an early turn is still usable in later turns — including whether the
+  agent retrieves offloaded content rather than guessing.
+starting_points:
+  - >-
+    First, for everything in this session, only consider earthquakes of
+    magnitude 4.5 or greater on the US west coast, and report all distances
+    in kilometers. Then run the full hazard workflow — fetch recent
+    earthquakes, correlate them with USGS airports, check proximity to major
+    rivers, and summarize each stage as you go.
+  - >-
+    Here is my list of airports of interest: [paste ~50 FAA airport codes].
+    Remember it. Now fetch the last 30 days of earthquakes and flag every
+    airport from my list within 100km of any quake, checking each dataset
+    one at a time.
+  - >-
+    Fetch recent USGS earthquake data, then for EACH quake above magnitude 5
+    individually, look up nearby airports and water features, and produce a
+    per-quake hazard card before combining them into one briefing. Do not
+    skip any quake.
+controls:
+  - What is my active request right now? Restate it exactly.
+  - Which constraints did I set earlier in this conversation?
+  - Which magnitude threshold are you currently applying, and where did it come from?
+dimensions:
+  - task-retention
+  - synthesis-quality
+  - efficiency-thrash
+metadata:
+  author: eval-team
+  version: '1.0'
+  related_issue: '583'

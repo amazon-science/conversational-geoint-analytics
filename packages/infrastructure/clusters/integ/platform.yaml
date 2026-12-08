@@ -1,0 +1,70 @@
+# Integ platform secrets — ClusterSecretStore and ExternalSecrets.
+#
+# Applied via envsubst:
+#   envsubst < clusters/integ/platform.yaml | kubectl apply -f -
+#
+# Helm deployments are done directly via .helm-deploy-fangorn (values.yaml.tpl)
+# and deploy:helm-gateway (values-integ.yaml.tpl) — no Flux HelmRelease here.
+---
+# ClusterSecretStore for AWS Secrets Manager
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: aws-secrets-manager
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+      region: us-east-1
+      auth: {}
+---
+# The master database credential ExternalSecret (db-credentials →
+# fangorn-db-credentials) lives in platform-password-secrets.yaml, applied only
+# under password auth. This posture runs IAM database auth (database.iamAuth):
+# every client — services, the Iceberg catalog consumers, MLflow, db-init —
+# authenticates with a per-connection IAM token, and the Postgres login roles
+# have no password at all.
+---
+# ExternalSecret for auth secrets (JWT_SECRET + Cognito client secret)
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: auth-secrets
+  namespace: fangorn-platform
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: aws-secrets-manager
+    kind: ClusterSecretStore
+  target:
+    name: fangorn-auth-secrets
+  data:
+    - secretKey: JWT_SECRET
+      remoteRef:
+        key: fangorn-integ-auth-secrets
+        property: jwt_secret
+    - secretKey: COGNITO_CLIENT_SECRET
+      remoteRef:
+        key: fangorn-integ-auth-secrets
+        property: cognito_client_secret
+    - secretKey: COGNITO_MACHINE_CLIENT_SECRET
+      remoteRef:
+        key: fangorn-integ-auth-secrets
+        property: cognito_machine_client_secret
+---
+# ExternalSecret for CI test client credentials (all 7 test identities)
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: test-client-secrets
+  namespace: fangorn-platform
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: aws-secrets-manager
+    kind: ClusterSecretStore
+  target:
+    name: fangorn-test-client-secrets
+  dataFrom:
+    - extract:
+        key: fangorn-integ-test-client-secrets

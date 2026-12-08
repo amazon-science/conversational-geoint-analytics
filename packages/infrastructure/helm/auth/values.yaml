@@ -1,0 +1,116 @@
+# Auth Stack Values
+# Keycloak + PostgreSQL for identity management
+# Deploys to fangorn-auth namespace
+
+global:
+  imageRegistry: ""
+  # Passed through to every pod this chart renders. See "Pod settings for every
+  # workload" in docs/deployment/configuration-reference.md.
+  imagePullSecrets: []
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+
+# =============================================================================
+# PostgreSQL (for Keycloak's database)
+# =============================================================================
+# A CloudNativePG Cluster (postgresql.cnpg.io/v1); the operator is installed by
+# install-operators.sh.
+postgresql:
+  enabled: true
+  # Cluster name — independent of the release name so a rename keeps the data.
+  clusterName: fangorn-auth-pg
+  # Operand image, a full reference, which wins when set (helm-deploy-auth.sh
+  # sets it: upstream ghcr locally, the ECR mirror on AWS). Unset, as on a
+  # direct `helm install` from a bundle, it is image.repository at image.tag
+  # under global.imageRegistry (where `install.sh --registry` pushed it), else
+  # under image.registry.
+  imageName: ""
+  image:
+    registry: ghcr.io
+    repository: cloudnative-pg/postgresql
+    # A copy of CNPG_POSTGRES_IMAGE_VERSION in operator-versions.env, kept in
+    # step by scripts/sync-derived-versions.py (a Renovate postUpgradeTask;
+    # --check gates CI). Bump there.
+    tag: "17.12-minimal-trixie"
+  auth:
+    username: keycloak
+    password: keycloak
+    database: keycloak
+  persistence:
+    size: 1Gi
+    # Empty = the cluster's default StorageClass.
+    storageClass: ""
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+
+# =============================================================================
+# Keycloak
+# =============================================================================
+# A `k8s.keycloak.org/v2beta1` Keycloak CR (templates/keycloak.yaml), run by the
+# Keycloak Operator that install-operators.sh installs (keycloak-operator.sh).
+keycloak:
+  enabled: true
+  image:
+    registry: quay.io
+    repository: keycloak/keycloak
+    # The ship tag of Fangorn's Keycloak rebuild: KEYCLOAK_VERSION in
+    # operator-versions.env, the release the operator (KEYCLOAK_OPERATOR_VERSION)
+    # supports, plus a hash of the build inputs (image_ship_tag in
+    # scripts/_manifest-lib.sh). Kept in step by scripts/sync-derived-versions.py
+    # (--check gates CI); helm-deploy-auth.sh also --sets it: the ship tag on AWS,
+    # the upstream tag on a local k3s. Bump there.
+    tag: "26.8.2-fangorn.7454ab5c8f1f"
+  # Bootstrap admin (master realm), from a Secret the chart renders. Keycloak
+  # creates it only on a fresh database.
+  auth:
+    adminUser: admin
+    adminPassword: admin
+  # The URL clients (the browser) reach Keycloak at — every token's issuer.
+  # Required, no default: helm-deploy-auth.sh sets http://localhost:8080 locally
+  # and https://<FANGORN_DOMAIN_NAME> on AWS.
+  hostname: ""
+  # spec.proxy.headers: `xforwarded` behind the AWS gateway, unset locally
+  # (nothing proxies the port-forward).
+  proxyHeaders: ""
+  # The operator runs production `start`, which builds on every boot; keep the
+  # memory limit at 1Gi or more.
+  resources:
+    requests:
+      memory: "384Mi"
+      cpu: "200m"
+    limits:
+      memory: "1Gi"
+      cpu: "1000m"
+  # JAVA_OPTS_KC_HEAP — the JVM heap within the limit above.
+  heap: "-XX:MaxHeapSize=512m -XX:MetaspaceSize=96M -XX:MaxMetaspaceSize=192m"
+  # Extra Keycloak server options, as spec.additionalOptions entries
+  # ({name, value} or {name, secret}).
+  additionalOptions: []
+  realm:
+    # SSL requirement for the fangorn realm
+    # "none" for local dev, "external" for production
+    sslRequired: "none"
+    # Client secrets of the realm's confidential clients, substituted into the
+    # realm import from a Secret. The platform's copies (clusters/local/values.yaml
+    # KEYCLOAK_CLIENT_SECRET / WARDEN_SERVICE_CLIENT_SECRET) must match;
+    # helm/tests/test_auth_realm.py holds them equal.
+    clients:
+      ui:
+        secret: fangorn-ui-secret  # pragma: allowlist secret
+      api:
+        secret: fangorn-api-secret  # pragma: allowlist secret
+
+# =============================================================================
+# Service exposure
+# =============================================================================
+service:
+  type: ClusterIP
+  port: 80
+  # For local dev, can use NodePort to expose on host port 8080
+  nodePort: null

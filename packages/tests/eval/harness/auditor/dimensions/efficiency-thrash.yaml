@@ -1,0 +1,19 @@
+id: efficiency-thrash
+name: Execution Efficiency
+description: >
+  The finding concerns avoidable waste in the path from orientation to answer,
+  including redundant discovery, repeated equivalent calls, unnecessary retries,
+  or delayed convergence.
+guidance:
+  - Do not treat execute_python count alone as evidence. In Fangorn,
+    execute_python is the interface the target agent uses to invoke tools, so
+    frequent calls can be normal.
+  - Record this dimension only when the trace shows avoidable repetition or
+    harmful delay, such as equivalent repeated calls, retries without adapting
+    strategy, broad queries where narrower calls were available, or continued
+    tool use after enough evidence was available.
+  - Compare tool use and latency to task complexity and final answer quality;
+    a longer trace can be appropriate for genuinely multi-step analysis.
+metadata:
+  author: eval-team
+  version: '1.0'

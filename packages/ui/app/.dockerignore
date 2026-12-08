@@ -1,0 +1,33 @@
+.venv
+config/*
+data/*
+.git
+.gitignore
+.env*
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.Python
+.pytest_cache
+.coverage
+htmlcov
+dist
+build
+*.egg-info
+.idea
+.vscode
+*.log
+**/node_modules
+# npm install staging dir (dangling symlink) — keep it out of the build context
+# so Next 16's build scan never stats a nonexistent target (ENOENT).
+**/.node_modules-*
+*.swp
+*.swo
+**/.docs
+**/.ruff
+**/.mypy_cache
+**/cdk.out
+docs/
+.next
+.DS_Store

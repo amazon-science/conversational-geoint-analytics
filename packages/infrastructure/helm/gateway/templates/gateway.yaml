@@ -1,0 +1,150 @@
+# GatewayClass for Envoy Gateway
+# This tells Kubernetes which controller handles our Gateway resources
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: {{ .Values.gateway.className }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+# EnvoyProxy configuration - deploys proxy in this namespace
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: fangorn-proxy-config
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: {{ .Values.envoyProxy.replicas | default 1 }}
+        {{- /* This EnvoyProxy CR OVERRIDES the controller's own EnvoyGateway
+             config, including the data-plane image install-operators.sh pins to
+             the ECR mirror. Omitting it here silently reverted the proxy to the
+             chart's upstream docker.io default — so the mirrored image went
+             unused and the gateway could not start in a region with no egress
+             (and the running tag drifted from the mirrored one). Set
+             envoyProxy.image, or global.imageRegistry, to keep the data plane
+             on the same mirror. */}}
+        {{- $proxyImage := .Values.envoyProxy.image }}
+        {{- if and (not $proxyImage) .Values.global.imageRegistry }}
+        {{- $proxyImage = printf "%s/%s:%s" .Values.global.imageRegistry .Values.envoyProxy.repository .Values.envoyProxy.tag }}
+        {{- end }}
+        {{- with $proxyImage }}
+        container:
+          image: {{ . | quote }}
+        {{- end }}
+        {{- $pullSecrets := .Values.global.imagePullSecrets }}
+        {{- $spread := gt (int (.Values.envoyProxy.replicas | default 1)) 1 }}
+        {{- if or $spread $pullSecrets }}
+        pod:
+          {{- with $pullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if $spread }}
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: DoNotSchedule
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: proxy
+                  app.kubernetes.io/name: envoy
+                  gateway.envoyproxy.io/owning-gateway-name: fangorn
+          {{- end }}
+        {{- end }}
+      envoyService:
+        type: {{ .Values.envoyService.type }}
+        {{- $hasAnnotations := or (and .Values.dns.enabled .Values.gateway.hostname) .Values.envoyService.annotations }}
+        {{- if $hasAnnotations }}
+        annotations:
+          {{- if and .Values.dns.enabled .Values.gateway.hostname }}
+          external-dns.alpha.kubernetes.io/hostname: {{ .Values.gateway.hostname }}
+          {{- end }}
+          {{- if .Values.envoyService.annotations }}
+          {{- toYaml .Values.envoyService.annotations | nindent 10 }}
+          {{- end }}
+        {{- end }}
+        {{- if .Values.envoyService.loadBalancerSourceRanges }}
+        loadBalancerSourceRanges:
+          {{- toYaml .Values.envoyService.loadBalancerSourceRanges | nindent 10 }}
+        {{- end }}
+---
+# Kubernetes Gateway API - Gateway resource
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: fangorn
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+  {{- if and .Values.dns.enabled .Values.gateway.hostname }}
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: {{ .Values.gateway.hostname }}
+  {{- end }}
+spec:
+  gatewayClassName: {{ .Values.gateway.className }}
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: fangorn-proxy-config
+  listeners:
+    # HTTP listener - accepts all traffic on this port
+    - name: http
+      protocol: HTTP
+      port: {{ .Values.gateway.port }}
+      {{- if .Values.gateway.hostname }}
+      hostname: {{ .Values.gateway.hostname | quote }}
+      {{- end }}
+      allowedRoutes:
+        namespaces:
+          from: All
+    {{- /* The 443 listener exists whenever the edge terminates TLS ANYWHERE, and
+         is gated on nothing else. Do not add a hostname condition here: an edge
+         can terminate TLS without knowing a DNS name — an imported certificate or
+         a bring-your-own-DNS environment has none — and gating this listener on
+         one leaves such an environment reachable only on gateway.port.
+
+         The protocol follows the termination point:
+           nlb   — the load balancer terminates on 443 and forwards plain HTTP
+                   here, so this listener speaks HTTP.
+           envoy — the load balancer passes the TLS stream through and Envoy
+                   terminates it here, presenting the operator-supplied secret.
+                   The private key lives only in that secret. */}}
+    {{- if ne .Values.gateway.tlsTermination "none" }}
+    - name: https
+      {{- if eq .Values.gateway.tlsTermination "envoy" }}
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: {{ required "gateway.tlsSecretName is required when gateway.tlsTermination is envoy" .Values.gateway.tlsSecretName }}
+      {{- else }}
+      protocol: HTTP
+      port: 443
+      {{- end }}
+      {{- if .Values.gateway.hostname }}
+      hostname: {{ .Values.gateway.hostname | quote }}
+      {{- end }}
+      allowedRoutes:
+        namespaces:
+          from: All
+    {{- end }}
+    {{- /* Health-check listener: the same port as `http` but with no hostname, so
+         a load balancer health probe that sends no Host header still matches.
+         Gated on a hostname being set BECAUSE that is when it is needed and the
+         only time it is legal — without one, `http` already has no hostname and
+         two hostname-less listeners on one port collide (HostnameConflict). */}}
+    {{- if and .Values.gateway.hostname (eq .Values.envoyService.type "LoadBalancer") }}
+    - name: health
+      protocol: HTTP
+      port: {{ .Values.gateway.port }}
+      allowedRoutes:
+        namespaces:
+          from: All
+    {{- end }}

@@ -1,0 +1,11 @@
+# Dependency overrides for the predictor image build.
+#
+# Mirrors `[tool.uv] override-dependencies` in the root pyproject.toml: kserve
+# 0.21.0 declares pandas<3.0.0, but the workspace (and therefore the training
+# environment whose pickles this image loads) resolves pandas 3.x. Without the
+# override the build cannot satisfy both kserve and
+# fangorn-roots-geospatial-science, which requires pandas>=3.0.5.
+#
+# Drop this file when kserve ships a release that allows pandas 3.x, and remove
+# the --override flags from the Dockerfile at the same time.
+pandas>=3.0.5

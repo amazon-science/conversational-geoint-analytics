@@ -1,0 +1,62 @@
+id: efficiency-thrash
+name: Execution Efficiency
+description: 'The agent commits to a tool path efficiently without redundant discovery,
+  unnecessary retries, or wasted cycles between finding and using a tool.
+
+  '
+focus_areas:
+- discovery-to-execution ratio
+- time spent on meta-operations
+- convergence speed
+metadata:
+  author: eval-team
+  version: '1.0'
+discovered:
+- area: the agent exhibits severe execution
+  audit: 29d6863fd322
+- area: the agent makes redundant retries
+  audit: 29d6863fd322
+- area: the agent has a high
+  audit: 29d6863fd322
+- area: the agent performs unnecessary elaboration
+  audit: 29d6863fd322
+- area: the agent fails to directly
+  audit: 29d6863fd322
+- area: the agent follows rigid multi-step
+  audit: 29d6863fd322
+- area: discovery without execution convergence
+  audit: 851cfd5ab494
+- area: redundant tool discovery calls
+  audit: 851cfd5ab494
+- area: premature tool invocation before loading
+  audit: 851cfd5ab494
+- area: unnecessary validation before explicit SQL
+  audit: 851cfd5ab494
+- area: irrelevant workspace fallback on errors
+  audit: 851cfd5ab494
+- area: identical retries on infrastructure errors
+  audit: 851cfd5ab494
+- area: excessive discovery on non-eager tools
+  audit: 4d83dfbf8056
+- area: redundant retries without adaptation
+  audit: 4d83dfbf8056
+- area: no error-based early stopping
+  audit: 95ad1ce36db3
+- area: excessive discovery for missing tools
+  audit: 95ad1ce36db3
+- area: tangential exploration on simple tasks
+  audit: 95ad1ce36db3
+- area: discovery overhead for non-eager tools
+  audit: 95ad1ce36db3
+- area: redundant discovery thrashing
+  audit: ab6386b0d084
+- area: eager tools efficient execution
+  audit: ab6386b0d084
+- area: futile retry without variation
+  audit: ab6386b0d084
+- area: redundant discovery tool calls
+  audit: a519acbf28df
+- area: duplicate computation paths
+  audit: a519acbf28df
+- area: simple queries efficient convergence
+  audit: a519acbf28df

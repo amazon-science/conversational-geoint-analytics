@@ -1,0 +1,319 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/awslabs/automated-security-helper/refs/heads/beta/automated_security_helper/schemas/AshConfig.json
+project_name: fangorn
+
+# NOTE on suppression strategy:
+#
+# As of ASH v3.2.7+ (the GitLab instance registry's `latest` tag, synced nightly):
+#   - gitlab-sast reporter correctly filters suppressed findings (fixed in #268)
+#   - detect-secrets respects .secrets.baseline (fixed in v3.4.0 #239)
+#   - ignore_paths with ** globs work correctly (fixed in #270)
+#
+# Paths listed here are excluded from ALL scanners. Each contains only false
+# positives (secretKeyRef names, placeholder DSNs, test fixtures, documentation
+# examples). No real secrets are suppressed. Review before adding new paths.
+
+global_settings:
+  severity_threshold: MEDIUM
+  ignore_paths:
+    # --- Build artifacts and caches (not committed) ---
+    - path: ".venv/**"
+      reason: Virtual environment, not committed
+    - path: "packages/ui/app/.next/**"
+      reason: Next.js build output, not committed
+    - path: "packages/infrastructure/aws/cdk.out/**"
+      reason: CDK synth output, not committed
+    - path: "node_modules/**"
+      reason: NPM dependencies, not committed
+    - path: "scratch/**"
+      reason: Local scratch workspace, not committed
+    - path: ".pytest_cache/**"
+      reason: Pytest cache, not committed
+    - path: "**/.pytest_cache/**"
+      reason: Nested pytest caches, not committed
+    - path: ".ruff_cache/**"
+      reason: Ruff cache, not committed
+    - path: ".claude/settings.local.json**"
+      reason: Claude Code local settings, not committed
+    - path: ".ash/ash_output*/**"
+      reason: ASH output files, not committed
+    - path: ".ash/.ash.yaml"
+      reason: ASH config file contains suppression reason text that triggers Basic Auth detection
+
+    # --- Test files with dummy/placeholder credentials ---
+    # All test files use placeholder DSNs (postgresql://test:test@localhost),
+    # mocked connection pools, and dummy secret values. No real connections.
+    - path: "src/*/tests/**"
+      reason: "Unit test fixtures use placeholder DSNs and dummy secrets with mocked pools"
+    - path: "packages/tests/**"
+      reason: "Integration test fixtures use test JWTs and dummy secrets against local cluster"
+    - path: "packages/infrastructure/helm/tests/**"
+      reason: "Helm test fixtures use dummy secret names and placeholder values"
+    - path: "packages/infrastructure/aws/test/**"
+      reason: "CDK test fixtures use dummy secret ARNs and placeholder config values"
+    - path: "packages/ui/app/app/api/auth/__tests__/**"
+      reason: "Auth test files use mock credentials"
+    - path: "packages/ui/app/__tests__/**"
+      reason: "UI unit test fixtures use placeholder message IDs that trigger entropy detection"
+
+    # --- Documentation with example connection strings ---
+    # Docs use user:pass@host placeholders, truncated key diagrams, and
+    # base64 content examples. No real credentials.
+    - path: "docs/**"
+      reason: "Documentation uses placeholder DSNs, example configs, and truncated key diagrams"
+
+    # --- Infrastructure config (Helm values, cluster configs) ---
+    # These files reference secretKeyRef names, ExternalSecret targets, and
+    # clientSecret field names — Kubernetes resource identifiers, not secrets.
+    # CKV_SECRET_4/6 false positives come from Checkov matching field names.
+    - path: "packages/infrastructure/clusters/*/platform.yaml"
+      reason: "Platform values reference secretKeyRef names and ExternalSecret targets, not actual secrets"
+    - path: "packages/infrastructure/clusters/*/infrastructure.yaml"
+      reason: "Infrastructure values reference ExternalSecret targets, not actual secrets"
+    - path: "packages/infrastructure/clusters/*/values.yaml"
+      reason: "Per-env Helm overlays reference secretKeyRef names and ExternalSecret targets, not actual secrets"
+    - path: "packages/infrastructure/helm/auth/**"
+      reason: "Keycloak realm config and auth chart values use clientSecret field names, not actual secrets"
+    - path: "packages/infrastructure/helm/fangorn-data/values.yaml"
+      reason: "Local data chart values reference secret names for local PostgreSQL"
+    - path: "packages/infrastructure/helm/fangorn/templates/secrets.yaml"
+      reason: "Secrets template defines K8s Secret resources with secretKeyRef patterns"
+    - path: "packages/infrastructure/helm/fangorn/values.yaml"
+      reason: "Platform chart values reference secretKeyRef names and secret mount paths"
+    - path: "packages/infrastructure/helm/observability/values.yaml"
+      reason: "Observability chart values reference secret names for Grafana datasource auth"
+
+    # --- UI auth provider config ---
+    - path: "packages/ui/app/lib/auth/**"
+      reason: "Auth provider config references clientSecret env var names, not actual secret values"
+
+    # --- CDK infrastructure code ---
+    - path: "packages/infrastructure/aws/lib/config/constants.ts"
+      reason: "CDK constants reference Secrets Manager secret names, not actual values"
+    - path: "packages/infrastructure/aws/test/stacks/eks-stack.test.ts"
+      reason: "CDK test asserts on secret ARN patterns, not actual values"
+    - path: "packages/infrastructure/aws/lib/stacks/eks-stack.ts"
+      reason: "EKS stack contains CDK construct ID hashes that trigger entropy detection"
+    - path: "packages/infrastructure/scripts/mirror-charts.sh"
+      reason: "Helm chart name 'external-secrets' triggers keyword detection"
+
+    # --- Agent prompt templates (B608 false positive: SQL-like keywords in LLM prompts) ---
+    - path: "src/entmoot/fangorn/entmoot/templates/geospatial.py"
+      reason: "LLM system prompt templates contain SQL examples for agent instruction, not executed SQL"
+
+    # --- Source code with non-secret keyword matches ---
+    - path: "src/heartwood/fangorn/heartwood/models/tool_call_meta.py"
+      reason: "MCP_CLIENT_KEY constant triggers keyword detection, not a secret"
+    - path: "src/entmoot/fangorn/entmoot/config.py"
+      reason: "Default DSN uses SecretStr with hide_input_in_errors=True, overridden by env var"
+    - path: "src/xylem/fangorn/xylem/infrastructure/persistence/postgres_metadata.py"
+      reason: "Docstring example DSN with user:pass placeholder"
+
+    # --- Dockerfiles (CKV_DOCKER_2: HEALTHCHECK not applicable for batch jobs) ---
+    - path: "packages/infrastructure/docker/flink/Dockerfile"
+      reason: "Flink batch job container — HEALTHCHECK not applicable, lifecycle managed by Kubernetes"
+    - path: "packages/infrastructure/docker/spark/Dockerfile"
+      reason: "Spark batch job container — HEALTHCHECK not applicable, lifecycle managed by Kubernetes"
+    - path: "packages/infrastructure/docker/dev/Dockerfile"
+      reason: "Dev/CI image requires root for system package installs — Missing User Instruction is intentional"
+
+fail_on_findings: true
+ash_plugin_modules:
+  - automated_security_helper.plugin_modules.ash_aws_plugins
+external_reports_to_include: []
+build: null
+converters:
+  archive:
+    name: archive
+    enabled: true
+    options: {}
+  jupyter:
+    name: jupyter
+    enabled: true
+    options: {}
+scanners:
+  bandit:
+    name: bandit
+    enabled: true
+    options:
+      severity_threshold: null
+      config_file: .ash/bandit.yaml
+      confidence_level: all
+      ignore_nosec: false
+      excluded_paths: []
+      additional_formats: []
+  cdk-nag:
+    name: cdk-nag
+    enabled: true
+    options:
+      severity_threshold: null
+      nag_packs:
+        AwsSolutionsChecks: true
+        HIPAASecurityChecks: false
+        NIST80053R4Checks: false
+        NIST80053R5Checks: false
+        PCIDSS321Checks: false
+  cfn-nag:
+    name: cfn-nag
+    enabled: true
+    options:
+      severity_threshold: null
+  checkov:
+    name: checkov
+    enabled: true
+    options:
+      severity_threshold: null
+      config_file: null
+      skip_path: []
+      additional_formats:
+        - cyclonedx_json
+      offline: false
+      frameworks:
+        - all
+      skip_frameworks: []
+  detect-secrets:
+    name: detect-secrets
+    enabled: true
+    options:
+      severity_threshold: null
+      baseline_file: .ash/.secrets.baseline
+      scan_settings:
+        version: null
+        generated_at: null
+        plugins_used: []
+        filters_used: []
+        results: {}
+  grype:
+    name: grype
+    enabled: true
+    options:
+      severity_threshold: null
+      config_file: null
+      offline: false
+  npm-audit:
+    name: npm-audit
+    enabled: true
+    options:
+      severity_threshold: null
+      offline: false
+  opengrep:
+    name: opengrep
+    enabled: false
+    options:
+      severity_threshold: null
+      config: auto
+      exclude:
+        - "*-converted.py"
+        - "*_report_result.txt"
+      exclude_rule: []
+      severity: []
+      metrics: auto
+      offline: false
+      patterns: []
+      version: v1.1.5
+  semgrep:
+    name: semgrep
+    enabled: true
+    options:
+      severity_threshold: null
+      config: auto
+      exclude:
+        - "*-converted.py"
+        - "*_report_result.txt"
+        - "package-lock.json"
+        - "uv.lock"
+        - "packages/ui/app/.next/"
+        - "node_modules/"
+        - "packages/ui/app/lib/store/message/message-handlers.ts"
+        - "packages/ui/app/lib/store/message/message-core.ts"
+        - "packages/ui/app/lib/store/ui-action-handler.ts"
+      exclude_rule:
+        # Fires on any template literal passed to a console/format-style call.
+        # JS template literals have no %-directive injection surface; every
+        # finding to date has been a false positive (23 dismissed/open as of
+        # 2026-08-31). The per-file excludes above predate this and can be
+        # removed once re-verified.
+        - javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
+      severity: []
+      metrics: auto
+      offline: false
+  syft:
+    name: syft
+    enabled: true
+    options:
+      severity_threshold: null
+      config_file: null
+      exclude: []
+      additional_outputs:
+        - syft-table
+reporters:
+  csv:
+    name: csv
+    enabled: true
+    options: {}
+    extension: csv
+  cyclonedx:
+    name: cyclonedx
+    enabled: true
+    options: {}
+    extension: cdx.json
+  html:
+    name: html
+    enabled: true
+    options: {}
+    extension: html
+  flat-json:
+    name: flat-json
+    enabled: true
+    options: {}
+    extension: flat.json
+  gitlab-sast:
+    name: gitlab-sast
+    enabled: true
+    options: {}
+    extension: gl-sast-report.json
+  junitxml:
+    name: junitxml
+    enabled: true
+    options: {}
+    extension: junit.xml
+  markdown:
+    name: markdown
+    enabled: true
+    options:
+      include_summary: true
+      include_findings_table: false
+      include_detailed_findings: true
+      max_detailed_findings: 20
+      top_hotspots_limit: 10
+      use_collapsible_details: true
+    extension: summary.md
+  ocsf:
+    name: ocsf
+    enabled: true
+    options: {}
+    extension: ocsf.json
+  sarif:
+    name: sarif
+    enabled: true
+    options: {}
+    extension: sarif
+  spdx:
+    name: spdx
+    enabled: false
+    options: {}
+    extension: spdx.json
+  text:
+    name: text
+    enabled: true
+    options:
+      include_summary: true
+      include_findings_table: false
+      include_detailed_findings: false
+      max_detailed_findings: 20
+      top_hotspots_limit: 20
+    extension: summary.txt
+  yaml:
+    name: yaml
+    enabled: false
+    options: {}
+    extension: yaml

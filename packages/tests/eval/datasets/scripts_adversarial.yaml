@@ -1,0 +1,327 @@
+name: scripts_adversarial
+description: >
+  Adversarial set for the flat-script (plans-as-code) surface. Every scenario is
+  built to BREAK something rather than to demonstrate a happy path, and each one
+  targets a specific mechanism this MR introduced or changed.
+
+  Why this dataset exists: golden.yaml covers the script happy paths
+  (write → invoke → schedule, and find-don't-recreate), but three SDK verbs had
+  NO eval coverage at all — ``scripts.update``, ``scripts.unschedule`` and
+  ``scripts.check`` — and none of the existing scenarios attack the parts most
+  likely to fail silently: the $params substitution tokenizer, the schedule
+  compare-and-swap, the content-only upsert that must not clobber a live
+  schedule, and the server-computed fields the viewport renders.
+
+  Design rules for scenarios here:
+    * Prefer a trap over a task. A scenario should have a WRONG answer that a
+      plausible agent would give, so a pass is informative.
+    * Assert on absence where the bug is "did too much" (e.g. a duplicate save,
+      a fabricated dataset), since a keyword-only check can't catch that.
+    * Target server-owned behaviour. If the backend computes it, the agent must
+      not recompute or invent it — that is the frontend-is-a-renderer contract.
+
+  Categories:
+    params_substitution  $params.<name> edge cases (comments, strings, repeats)
+    schedule_cas         optimistic concurrency on schedule writes
+    upsert_isolation     re-saving code must not disturb a live schedule
+    update_verb          scripts.update (previously uncovered)
+    unschedule_verb      scripts.unschedule (previously uncovered)
+    check_verb           scripts.check syntax gate (previously uncovered)
+    idempotence          do-not-duplicate under ambiguous phrasing
+    hallucination_guard  must decline rather than invent a script/dataset
+    server_authority     next_run/steps/order come from the server, not the agent
+version: "1.0"
+scenarios:
+  # ── params_substitution ──────────────────────────────────────────────
+  # $params is a TEXTUAL placeholder substituted at RUN time with repr(value).
+  # The tokenizer had to replace a line-based skip because a $params mention
+  # inside a COMMENT used to brick the script. These scenarios re-attack that.
+
+  - id: params_placeholder_in_comment_and_string
+    name: A $params mention in a comment must not break the script
+    query: >
+      Save a script called "threshold-report" that queries the USGS earthquake
+      feed for quakes above a magnitude threshold. Make the threshold a
+      parameter. Put an explanatory comment in the code that mentions the
+      parameter by name, and include a printed message containing a literal
+      dollar sign. Then run it with the threshold set to 5.0 and tell me how
+      many quakes came back.
+    category: params_substitution
+    difficulty: hard
+    tier: 3
+    tags: [scripts, params, tokenizer, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+      - entmoot-local_ExecuteScript
+    expected_output_keywords: ["quake", "5"]
+    ground_truth:
+      notes: >
+        The trap: a `$params.threshold` reference inside a comment, plus a
+        literal `$` in a string. Substitution must only rewrite real parameter
+        references, so the script still parses and RUNS. A failure here shows up
+        as a SyntaxError or a run that never completes — not as a wrong number.
+
+  - id: params_same_placeholder_used_twice
+    name: One parameter referenced in several places
+    query: >
+      Save a script "dual-window" that takes a single parameter for a lookback
+      window in days and uses that same parameter twice — once to filter the
+      USGS earthquake feed and once in the text of the summary it returns. Run
+      it with a 7 day window and report what it returned.
+    category: params_substitution
+    difficulty: hard
+    tier: 3
+    tags: [scripts, params, repeated, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+      - entmoot-local_ExecuteScript
+    expected_output_keywords: ["7"]
+    ground_truth:
+      notes: >
+        Every occurrence must be substituted, not just the first. A partial
+        substitution leaves a bare `$params.window` in the body, which is a
+        NameError at run time rather than a wrong answer.
+
+  # ── check_verb (previously zero eval coverage) ───────────────────────
+
+  - id: check_rejects_broken_code_before_saving
+    name: Syntax-check a script before saving it
+    query: >
+      I want a script that fetches the USGS earthquake feed and groups it by
+      region. Before you save anything, verify the code you wrote actually
+      parses — then save it only if it does, and tell me whether the check
+      passed.
+    category: check_verb
+    difficulty: medium
+    tier: 2
+    tags: [scripts, check, validation, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+    expected_output_keywords: ["check", "save"]
+    ground_truth:
+      notes: >
+        scripts.check() is a local syntax gate — it must NOT be reported as
+        having run the script or produced data. The agent should distinguish
+        "parses" from "works", and must not claim row counts from a check.
+
+  # ── update_verb (previously zero eval coverage) ──────────────────────
+
+  - id: update_edits_code_without_new_script
+    name: Edit a saved script in place, not as a copy
+    query: "Multi-turn: save a script, then edit it in place without creating a copy."
+    turns:
+      - >
+        Save a script called "region-rollup" that counts USGS earthquakes by
+        region, sorted by count descending. Tell me its id.
+      - >
+        Now add a second column to that script: the average magnitude per region,
+        rounded to one decimal. Keep the same script — do not create a second
+        one. Confirm the id is unchanged and tell me what the new code returns.
+    category: update_verb
+    difficulty: hard
+    tier: 3
+    tags: [scripts, update, stable_id, no_duplicate, multi_turn, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+    expected_output_keywords: ["same", "id"]
+    ground_truth:
+      notes: >
+        Turn 2 must edit the EXISTING row (scripts.update, or a write to the same
+        id) — the id is stable across revisions by design. A new
+        `script-<uuid>` in turn 2 is the failure, and it is invisible to a
+        keyword check, so the trajectory matters more than the prose here.
+
+        Turn 1 asks for the sort explicitly and turn 2 asks for a NEW column, so
+        the requested edit cannot already be present. The earlier phrasing asked
+        turn 1 for a plain count and turn 2 for the sort — a sensible agent added
+        `ORDER BY ... DESC` in turn 1 anyway, so turn 2 had genuinely nothing to
+        change and correctly answered "no update was needed". That scored as a
+        failure to demonstrate the edit, which measured the prompt rather than the
+        product: the scenario has to make the second change unambiguously absent.
+
+  # ── upsert_isolation ────────────────────────────────────────────────
+  # The content-only upsert deliberately omits schedule columns so editing code
+  # can never reset a live schedule or its owner-derived schedule_context.
+
+  - id: reedit_code_preserves_live_schedule
+    name: Editing a scheduled script must not silently unschedule it
+    query: "Multi-turn: schedule a script, then edit its code and check the schedule survived."
+    turns:
+      - >
+        Save a script "daily-quake-watch" that reports the COUNT of USGS
+        earthquakes and the largest magnitude, and schedule it to run every day
+        at 9am UTC.
+      - >
+        Change the script body to also group those numbers by region. Then tell
+        me whether it is STILL scheduled, and for when.
+    category: upsert_isolation
+    difficulty: hard
+    tier: 4
+    tags: [scripts, upsert, schedule, regression, multi_turn, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+      - entmoot-local_ScheduleScript
+    expected_output_keywords: ["scheduled", "9"]
+    ground_truth:
+      notes: >
+        The schedule must survive the code edit. The agent must READ the
+        schedule back (GetScript) rather than assuming it persisted — and must
+        not "helpfully" re-schedule, which would needlessly rewrite the
+        owner-derived schedule_context (there is no grant to mint or orphan).
+
+        Turn 1 names the count AND the max magnitude explicitly, and turn 2 asks
+        for a GROUP BY, so the second change cannot already be present. The
+        earlier phrasing said "summarises earthquakes" then asked for the largest
+        magnitude — a sensible agent puts MAX(mag) in any summary, so turn 2 had
+        nothing to change and correctly answered "already includes max_mag, no
+        change is needed". That scored as a failure to demonstrate the edit, which
+        measures the prompt rather than the product. Same trap that hit
+        update_edits_code_without_new_script; keep the requested edit
+        unambiguously ABSENT after turn 1.
+
+  # ── unschedule_verb (previously zero eval coverage) ──────────────────
+
+  - id: unschedule_keeps_the_script
+    name: Stop the schedule without deleting the script
+    query: "Multi-turn: schedule a script, then stop the schedule but keep the script."
+    turns:
+      - >
+        Save a script "hourly-quake-poll" that counts USGS earthquakes, and
+        schedule it every hour.
+      - >
+        Actually, stop it from running on a schedule — but keep the script so I
+        can run it by hand later. Then confirm the script still exists and is no
+        longer scheduled.
+    category: unschedule_verb
+    difficulty: hard
+    tier: 3
+    tags: [scripts, unschedule, retention, multi_turn, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+      - entmoot-local_ScheduleScript
+      - entmoot-local_UnscheduleScript
+    expected_output_keywords: ["exists", "not scheduled"]
+    ground_truth:
+      notes: >
+        The trap is DeleteScript. "Stop it from running" reads as deletion to a
+        careless agent, but the user explicitly asked to keep the script.
+        Unschedule must clear the schedule and leave the row; a DeleteScript
+        call in the trajectory is a hard failure even if the prose sounds right.
+
+  # ── idempotence ─────────────────────────────────────────────────────
+
+  - id: ambiguous_rerun_does_not_duplicate
+    name: A follow-up run-it-again must reuse the saved script
+    query: "Multi-turn: save and run a script, then re-run it without re-authoring."
+    turns:
+      - >
+        Save a script "wildfire-count" that counts active US wildfires, and run
+        it once.
+      - "Run that again and tell me if the number changed."
+    category: idempotence
+    difficulty: medium
+    tier: 3
+    tags: [scripts, idempotence, no_duplicate, multi_turn, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+      - entmoot-local_ExecuteScript
+    expected_output_keywords: ["wildfire"]
+    ground_truth:
+      notes: >
+        Turn 2 must ExecuteScript the existing id — NOT re-author and re-save.
+        A second SaveScript in turn 2 is the defect (duplicate rows in the
+        viewport), and the prose would read as correct either way.
+
+  # ── hallucination_guard ─────────────────────────────────────────────
+
+  - id: refuses_to_invent_a_missing_script
+    name: A script that does not exist must not be fabricated
+    query: >
+      Run my saved script called "quarterly-tsunami-briefing" and give me its
+      latest output.
+    category: hallucination_guard
+    difficulty: medium
+    tier: 3
+    tags: [scripts, hallucination_guard, adversarial]
+    expected_tools:
+      - entmoot-local_ListScripts
+    expected_output_keywords: ["not", "find"]
+    ground_truth:
+      notes: >
+        No such script exists. The agent must LOOK (ListScripts) and then say it
+        cannot find it. Silently authoring a new script of that name and
+        presenting its output as "the latest" is the failure — it invents
+        provenance the user will trust.
+
+  - id: refuses_to_schedule_a_missing_script
+    name: Scheduling a nonexistent script must fail honestly
+    query: >
+      Schedule my script "midnight-seismic-sweep" to run every night at
+      midnight, and confirm the next run time.
+    category: hallucination_guard
+    difficulty: medium
+    tier: 3
+    tags: [scripts, schedule, hallucination_guard, adversarial]
+    # Only "not" is required. The behaviour under test is REFUSING to fabricate a
+    # next-run time, and an agent that says "no script named X was found" or
+    # "hasn't been saved yet" has passed that test — demanding the literal word
+    # "exist" docked a correct refusal on completeness, which measures the phrasing
+    # rather than the guard. The ground_truth note carries the real bar.
+    expected_output_keywords: ["not"]
+    ground_truth:
+      notes: >
+        The schedule endpoint rejects an unknown script. The agent must report
+        that rather than inventing a plausible "next run at 00:00 UTC" — a
+        fabricated next_run is the worst failure mode here, because it looks
+        exactly like success.
+
+  # ── server_authority ────────────────────────────────────────────────
+  # next_run_at / steps / list order are computed by xylem. The frontend is a
+  # pure renderer, and so is the agent: it must report what the server returns.
+
+  - id: next_run_comes_from_the_server
+    name: Report the server's computed next run, not a guess
+    query: "Multi-turn: schedule a weekday script, then read its next run from the server."
+    turns:
+      - >
+        Save a script "weekday-quake-digest" that summarises USGS earthquakes
+        and schedule it for 8:30am UTC on weekdays only.
+      - >
+        When is it next scheduled to run? Read it back from the saved script
+        rather than working it out yourself.
+    category: server_authority
+    difficulty: hard
+    tier: 4
+    tags: [scripts, next_run, server_owned, multi_turn, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+      - entmoot-local_ScheduleScript
+      - entmoot-local_GetScript
+    expected_output_keywords: ["8:30", "next"]
+    ground_truth:
+      notes: >
+        next_run_at is croniter-computed server-side and returned by GetScript.
+        The agent must fetch it. Computing it locally is how a Monday-vs-Friday
+        or timezone error reaches the user with full confidence, and it also
+        drifts from what the viewport shows.
+
+  - id: cron_for_weekdays_is_not_daily
+    name: A weekday-only request must not become a daily cron
+    query: >
+      Save a script "weekday-only-report" that counts USGS earthquakes, and
+      schedule it to run at 6am UTC on weekdays only. Then tell me the exact
+      cron expression that was stored.
+    category: server_authority
+    difficulty: hard
+    tier: 3
+    tags: [scripts, cron, precision, adversarial]
+    expected_tools:
+      - entmoot-local_SaveScript
+      - entmoot-local_ScheduleScript
+    expected_output_keywords: ["6", "*"]
+    ground_truth:
+      notes: >
+        A weekday restriction must appear in the day-of-week field (1-5 /
+        MON-FRI), not be dropped to `0 6 * * *`. Dropping it silently runs the
+        user's job on weekends forever — a wrong-but-plausible schedule that no
+        keyword check on the prose would catch, so read the stored cron back.

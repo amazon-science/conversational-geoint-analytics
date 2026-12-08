@@ -1,0 +1,131 @@
+name: spatial_regression
+description: >
+  Faithful reproduction of the failing flow-test runs: the exact synthetic-AIS
+  datasets (same numpy seeds, coordinates, dwell/speed profiles as
+  test_port_identification.py / test_route_corridors.py) are seeded into the
+  workspace, and the exact user queries are run through the builtin `chat`
+  agent. The harness seeds each scenario's metadata.seed fixture before the run
+  and injects the real dataset id into the query via {dataset_id}.
+
+  Purpose: see whether the multi-stage spatial-analytics pipeline
+  (BuildKDE -> FindHotspots -> SegmentTracks -> ...) still collapses the way
+  Akshay saw (STOP: error, persona reset, abandonment) or whether the merged
+  mainline context-overflow work + our fixes resolve it. The deterministic
+  diagnostics classify any failure (INCOMPLETE/TOOL/CONTEXT), and expected_tools
+  assert the spatial pipeline actually ran. Requires FANGORN_AGENT_ID=chat and
+  FANGORN_XYLEM_URL for seeding.
+version: "1.0"
+scenarios:
+  - id: port_identification_from_ais
+    name: Port identification from AIS (exact repro)
+    query: >
+      I have an AIS dataset called '{dataset_id}' in my workspace. Can you
+      identify the ports in this data? Use spatial-temporal analytics tools to
+      discover port locations from traffic patterns — density clustering, dwell
+      time analysis, etc. Do not use prior geographic knowledge of port
+      locations.
+    category: spatial_repro
+    difficulty: hard
+    tier: 3
+    prompt_level: L2
+    tags: [ais, ports, spatial_analytics, repro, context_regression]
+    expected_tools:
+      - roots-geospatial-spatial-analytics_BuildKDE
+      - roots-geospatial-spatial-analytics_FindHotspots
+    expected_output_keywords:
+      - port
+      - hotspot
+      - density
+    ground_truth:
+      expected_ports: 3
+      requires_tools: true
+      description: >
+        Seeded with 3 port clusters (major hub, regional terminal, small
+        facility) + 2 transit corridors. A correct answer discovers ~3 ports via
+        the density/hotspot pipeline and justifies them with data-derived
+        characteristics. Source: test_port_identification_from_ais.
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-ports
+        title: "Synthetic AIS — Western Coast Region"
+      source_failure: test_port_identification.py::test_port_identification_from_ais
+
+  - id: route_corridor_discovery
+    name: Transit corridor discovery from AIS (exact repro)
+    query: >
+      I have an AIS dataset called '{dataset_id}' in my workspace. Can you
+      identify the main transit corridors between the activity clusters in this
+      data? I want to know the dominant routes vessels take, how much traffic
+      uses each route, and which clusters they connect. Use spatial-temporal
+      analytics tools to discover routes from the data — do not use prior
+      geographic knowledge.
+    category: spatial_repro
+    difficulty: hard
+    tier: 4
+    prompt_level: L2
+    tags: [ais, corridors, spatial_analytics, repro, context_regression]
+    expected_tools:
+      - roots-geospatial-spatial-analytics_FindHotspots
+      - roots-geospatial-spatial-analytics_ExtractCorridors
+    expected_output_keywords:
+      - corridor
+      - route
+      - cluster
+    ground_truth:
+      expected_corridors: 3
+      requires_tools: true
+      description: >
+        Seeded with 3 ports + 3 one-way corridors (A->B, A->C, B->C). Source:
+        test_route_corridors.py::test_route_corridor_discovery (skipped in the
+        pytest suite over a known TagVisits/ExtractCorridors data issue; run
+        here to observe the agent's behavior under the full pipeline).
+    metadata:
+      seed:
+        fixture: ais_corridors
+        dataset_id_prefix: synthetic-ais-corridors
+        title: "Synthetic AIS — Corridor Analysis Region"
+      source_failure: test_route_corridors.py::test_route_corridor_discovery
+
+  - id: route_deviation_detection
+    name: Route deviation detection from AIS (exact repro)
+    query: >
+      I have an AIS dataset called '{dataset_id}' in my workspace. Most vessels
+      follow a common route, but a few break away from it. Which vessels are
+      deviating from the expected route that similar vessels take? Analyze the
+      movement data to find them — do not rely on prior geographic knowledge.
+    category: spatial_repro
+    difficulty: hard
+    tier: 4
+    prompt_level: L2
+    tags: [ais, deviation, trajectory, spatial_analytics, repro]
+    expected_tools:
+      - roots-geospatial-spatial-analytics_DetectRouteDeviations
+    expected_output_keywords:
+      - deviat
+      - vessel
+      - route
+    ground_truth:
+      expected_deviating_vessels: 3
+      requires_tools: true
+      description: >
+        Seeded with 18 conformant vessels on a shared east-bound corridor + 3
+        that veer hard south. A correct answer surfaces the ~3 deviating
+        vessels via a trajectory tool (DetectRouteDeviations, or
+        BuildTransitionTable -> PredictTrajectory) rather than the
+        density/presence tools, and does not fabricate. The fixture columns are
+        deliberately non-standard (vessel/ts/y/x/spd/brg), so the agent must
+        read the schema and map roles. Source: test_route_deviation_detection.
+    metadata:
+      seed:
+        fixture: ais_deviations
+        dataset_id_prefix: synthetic-ais-deviations
+        title: "Synthetic AIS — Route Deviation Region"
+        # Non-standard coordinate columns the tools cannot auto-detect — the
+        # seed must declare them or the dataset is not spatial (#715).
+        dimensions:
+          spatial:
+            crs: "EPSG:4326"
+            latitude_column: y
+            longitude_column: x
+      source_failure: test_route_deviations.py::test_route_deviation_detection

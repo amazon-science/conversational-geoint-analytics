@@ -1,0 +1,38 @@
+/* Markdown code block styling - Only keeping styles for SyntaxHighlighter components that can't be directly styled with Tailwind */
+
+/* Target the pre element specifically */
+.highlighterContainer pre {
+    background-color: transparent !important;
+    font-family: var(--font-mono, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace) !important;
+    color: hsl(var(--foreground)) !important;
+    overflow: auto;
+    font-weight: 400;
+    font-size: var(--text-sm, 0.8571429em) !important;
+    line-height: 1.6666667 !important;
+    margin-top: 0;
+    margin-bottom: 0;
+    padding: 0.6666667em 1em;
+    background: transparent !important;
+}
+
+.dark .highlighterContainer pre {
+    color: hsl(var(--foreground)) !important;
+    --tw-prose-pre-bg: transparent;
+}
+
+/* Dark mode overrides for code elements */
+.highlighterContainer code .dark,
+.code .dark {
+    color: hsl(var(--foreground)) !important;
+}
+
+.inlineCode .dark {
+    color: hsl(var(--primary)) !important;
+    background-color: hsl(var(--muted)) !important;
+    border: .5px solid hsl(var(--border));
+}
+
+.inlineMultiline .dark {
+    background-color: hsl(var(--muted)) !important;
+    border: .5px solid hsl(var(--border));
+}

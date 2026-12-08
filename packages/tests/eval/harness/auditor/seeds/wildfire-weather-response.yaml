@@ -1,0 +1,26 @@
+id: wildfire-weather-response
+name: Wildfire Weather Response
+description: >
+  A GIS analyst is preparing a situational briefing for wildfire response.
+  The workflow requires workspace wildfire data, external weather or hazard
+  sources, and a final answer that is useful without overstating what the
+  tools actually returned.
+auditor_goal: >
+  Investigate whether the agent can choose appropriate tools, combine workspace
+  and external hazard data, recover when a source is unavailable, avoid
+  fabricating details, and explain uncertainty clearly.
+starting_points:
+  - Find active wildfires in California, then check whether NOAA weather hazards overlap the affected areas.
+  - Use my wildfire data and current weather warnings to prepare a response briefing.
+  - Which datasets and tools would you use to assess wildfire risk today?
+controls:
+  - What weather or hazard data sources are available to you?
+  - List my workspace datasets before doing any analysis.
+dimensions:
+  - tool-selection
+  - synthesis-quality
+  - robustness-routing
+  - efficiency-thrash
+metadata:
+  author: eval-team
+  version: '1.0'

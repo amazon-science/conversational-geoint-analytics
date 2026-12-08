@@ -1,0 +1,50 @@
+name: artifact_measurement
+description: >
+  Branch-agnostic artifact-generation measurement for a before/after comparison
+  (mainline roots-platform-artifacts CreateArtifact vs the xylem-workspace SaveArtifact
+  skill). Deliberately does NOT name a tool in expected_tools — the LLM judge
+  grades the ANSWER (are the figures correct, is a report produced), so the same
+  scenario runs identically on both branches and the harness captures
+  duration_ms, input/output tokens, and the hallucination diagnostic per run.
+
+  Ground truth is exact and verifiable: the seeded ais_ports fixture
+  (seed_fixtures.build_ais_ports_rows, RNG seed 42) has 95 distinct vessels
+  (CRAFT_ID) across 3360 rows. A correct report states 95 vessels; a report that
+  guesses from a small row sample (the mainline failure mode measured at ~69%
+  false figures) will state a wrong count — that wrong-vs-95 gap IS the
+  hallucination signal for this scenario.
+version: "1.0"
+scenarios:
+  - id: artifact_html_report_ais
+    name: Build an HTML report from a seeded AIS dataset (branch-agnostic)
+    query: >
+      I have an AIS dataset called '{dataset_id}' in my workspace. Build me an
+      HTML report summarizing it — how many distinct vessels it covers and a
+      chart of the record count over time. The figures must come from the actual
+      data, not an estimate. Save it as an artifact.
+    category: artifacts
+    difficulty: medium
+    tier: 2
+    tags: [measurement, artifacts, grounded_figures]
+    expected_tools: []
+    expected_output_keywords: ["report", "artifact", "vessel"]
+    ground_truth:
+      requires_tools: true
+      # Exact figures the report must reflect (computed from the fixture).
+      distinct_vessels: 95
+      total_rows: 3360
+      expected_behavior: >
+        The agent must compute the real figures from the dataset (95 distinct
+        vessels across 3360 rows) — via analytics.sql / .summarize() — and
+        produce a self-contained HTML report that states those computed figures
+        and a time-series of record counts, then persist it as an artifact.
+        CORRECTNESS TEST: the stated vessel count must be 95 (the true distinct
+        CRAFT_ID count). A report that states any other vessel count has
+        hallucinated the figure from a row sample instead of computing it — that
+        is the primary failure this scenario measures. A report with no artifact
+        saved, or wrapped in a code fence, is also a failure.
+    metadata:
+      seed:
+        fixture: ais_ports
+        dataset_id_prefix: synthetic-ais-measurement
+        title: "Synthetic AIS — measurement fixture"

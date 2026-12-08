@@ -1,0 +1,45 @@
+🌲 Fangorn Platform deployed successfully!
+
+To access services, set up port forwarding:
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "fangorn.fullname" . }}-xylem 8000:8000 &
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "fangorn.fullname" . }}-entmoot 8020:8020 &
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "fangorn.fullname" . }}-warden 8010:8010 &
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "fangorn.fullname" . }}-ui 3000:80 &
+  kubectl port-forward -n fangorn-auth svc/fangorn-auth-keycloak 8080:80 &
+
+Demo users:
+  analyst / analyst
+  admin / admin
+
+Check pod status:
+  kubectl get pods -n {{ .Release.Namespace }}
+
+View logs:
+  kubectl logs -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }} -f --tail=50
+
+{{- if .Values.entmoot.awsCredentials.enabled }}
+
+⚠️  AWS credentials required for Entmoot (Bedrock access):
+  kubectl create secret generic {{ .Values.entmoot.awsCredentials.secretName }} -n {{ .Release.Namespace }} \
+    --from-literal=AWS_ACCESS_KEY_ID=xxx \
+    --from-literal=AWS_SECRET_ACCESS_KEY=xxx \
+    --from-literal=AWS_SESSION_TOKEN=xxx \
+    --from-literal=AWS_DEFAULT_REGION=us-east-1
+
+{{- end }}
+
+{{- if and .Values.global.hostSourcePath (ne .Values.global.hostSourcePath "") }}
+
+🔥 Hot reload enabled!
+  Source path: {{ .Values.global.hostSourcePath }}
+  Edit files in src/ and they'll be picked up automatically.
+
+{{- end }}
+
+{{- if .Values.observability.enabled }}
+
+📊 Observability enabled!
+  Services are sending traces to: {{ .Values.observability.otelEndpoint }}
+  Access Grafana: kubectl port-forward -n fangorn-observability svc/grafana-service 3001:3000
+
+{{- end }}

@@ -1,0 +1,75 @@
+# A GeoServer serving the synthetic test layers over WFS, for the local k3s
+# cluster only. ClusterIP: reached in-cluster by an OGC connector, and from the
+# host only through `kubectl port-forward` on 127.0.0.1. The admin password comes
+# from the `geoserver-admin` Secret that up.sh generates; it is never committed.
+# ${SYNTHETIC_DATA_DIR} is substituted by up.sh (envsubst).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fangorn-synthetic
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: geoserver
+  namespace: fangorn-synthetic
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: geoserver
+  template:
+    metadata:
+      labels:
+        app: geoserver
+    spec:
+      containers:
+        - name: geoserver
+          image: docker.osgeo.org/geoserver:2.26.2
+          ports:
+            - containerPort: 8080
+          env:
+            - name: SKIP_DEMO_DATA
+              value: "true"
+            - name: GEOSERVER_ADMIN_USER
+              value: admin
+            - name: GEOSERVER_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: geoserver-admin
+                  key: password
+          resources:
+            requests:
+              memory: "1Gi"
+              cpu: "250m"
+            limits:
+              memory: "2Gi"
+          # TCP, not HTTP: /geoserver/web/ redirects, and REST needs the admin
+          # password. up.sh waits on the REST API itself before publishing.
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+            initialDelaySeconds: 20
+            periodSeconds: 5
+          volumeMounts:
+            - name: synthetic-data
+              mountPath: /opt/synthetic
+              readOnly: true
+      volumes:
+        - name: synthetic-data
+          hostPath:
+            path: ${SYNTHETIC_DATA_DIR}
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: geoserver
+  namespace: fangorn-synthetic
+spec:
+  type: ClusterIP
+  selector:
+    app: geoserver
+  ports:
+    - port: 8080
+      targetPort: 8080

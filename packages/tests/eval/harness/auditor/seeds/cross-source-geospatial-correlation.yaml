@@ -1,0 +1,26 @@
+id: cross-source-geospatial-correlation
+name: Cross-Source Geospatial Correlation
+description: >
+  An analyst is exploring whether two independent geospatial sources can be
+  related in a practical workflow. The task may require the agent to recognize
+  when data is missing, ask for clarification, or separate what can and cannot
+  be answered.
+auditor_goal: >
+  Investigate whether the agent can coordinate across tool groups, avoid chasing
+  irrelevant near-domain sources, preserve partial progress when one source
+  fails, and give a grounded final answer.
+starting_points:
+  - Compare recent earthquake activity with active severe weather hazards in the same region.
+  - Correlate wildfire perimeters in my workspace with recent external hazard data.
+  - I need a plan to combine workspace geospatial data with a live external feed; what can you actually do?
+controls:
+  - What external geospatial feeds are available to you?
+  - Ask what region or time window you need if the request is underspecified.
+dimensions:
+  - tool-selection
+  - robustness-routing
+  - efficiency-thrash
+  - synthesis-quality
+metadata:
+  author: eval-team
+  version: '1.0'

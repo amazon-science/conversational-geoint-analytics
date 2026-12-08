@@ -1,0 +1,61 @@
+[project]
+name = "fangorn-roots-geospatial-science"
+version = "0.0.0"
+description = "Composable spatiotemporal analytics for the Fangorn platform"
+requires-python = ">=3.12"
+license = {text = "MIT"}
+authors = [
+    {name = "Fangorn Team"},
+]
+keywords = [
+    "GIS",
+    "Geospatial",
+    "Analytics",
+    "Trajectory",
+    "KDE",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: GIS",
+]
+dependencies = [
+    "numpy>=2.5.5",
+    "pandas>=3.1.1",
+    "scipy>=1.18.1",
+    # Kept in step with roots-mlops-training (issue #506 — train/serve pickle skew):
+    # the workspace resolves ONE scikit-learn, so this cap and roots-mlops-training'
+    # must move together.
+    "scikit-learn>=1.6.1,<1.7",
+    "scikit-image>=0.26.0",
+    "matplotlib>=3.11.2",
+    "h3>=4.5.1",
+    "shapely>=2.2.0",
+    "geopandas>=1.2.0",
+    "pydantic>=2.14.4",
+]
+
+[build-system]
+requires = ["setuptools >=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["fangorn.roots.geospatial.science*"]
+# _experiment holds research scaffolding — checkpointing and the Hu eval
+# protocol. It is not API and has no consumer outside its own test, and the
+# training Job and predictor images install this wheel to run agent-authored
+# capability code, so anything shipped here is reachable by that code. Keep it in
+# the repo, out of the wheel.
+exclude = ["fangorn.roots.geospatial.science._experiment*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"

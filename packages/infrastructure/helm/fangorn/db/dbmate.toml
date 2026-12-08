@@ -1,0 +1,4 @@
+[dbmate]
+migrations-dir = "./migrations"
+schema-file = "./schema.sql"
+migrations-table = "public.schema_migrations"
